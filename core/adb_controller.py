@@ -238,6 +238,8 @@ class ADBController:
     self._uia2_session_id = None
     self._uia2_proc = None        # am instrument 后台进程
     self._uia2_heartbeat_thread = None  # session 心跳保活线程
+    # ADB 命令线程锁：截图和点击走同一条 ADB 管道，多线程并发时会管道撕裂/超时
+    self._adb_lock = threading.Lock()
 
     if not self.is_alive():
       logger.error("ADB 设备 %s 不可达，请检查 MuMu 和 adb connect", self.device)
@@ -277,9 +279,10 @@ class ADBController:
     return out == "device"
 
   def screenshot(self) -> Image.Image:
-    """通过 ADB 截图，返回 PIL Image（内存中）"""
+    """通过 ADB 截图，返回 PIL Image（内存中）。线程安全：通过 _adb_lock 互斥。"""
     # adb screencap 实测需要 10-12 秒（MuMu 模拟器），timeout 必须 > 12
-    png_data = self._run(["exec-out", "screencap", "-p"], timeout=20)
+    with self._adb_lock:
+      png_data = self._run(["exec-out", "screencap", "-p"], timeout=20)
     if not png_data or len(png_data) < 100:
       logger.warning("截图数据异常，大小: %d bytes", len(png_data))
       return None
@@ -290,7 +293,7 @@ class ADBController:
       return None
 
   def tap(self, x: int, y: int):
-    """触屏点击 (使用短时 swipe 模拟真实触控，防屏蔽)
+    """触屏点击 (使用短时 swipe 模拟真实触控，防屏蔽)。线程安全：通过 _adb_lock 互斥。
     
     自动添加 ±5px 随机偏移，模拟真人手指不精确点击
     """
@@ -298,7 +301,8 @@ class ADBController:
     dx = random.randint(-5, 5)
     dy = random.randint(-5, 5)
     x2, y2 = max(0, x + dx), max(0, y + dy)
-    self._run(["shell", "input", "swipe", str(x2), str(y2), str(x2), str(y2), "50"])
+    with self._adb_lock:
+      self._run(["shell", "input", "swipe", str(x2), str(y2), str(x2), str(y2), "50"])
 
   def press_enter(self):
     """按回车键"""
