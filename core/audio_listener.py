@@ -152,14 +152,15 @@ class AudioListener:
             except ImportError:
                 logger.warning("Windows 下未安装 soundcard，无法使用 WASAPI 引擎 (pip install soundcard)")
 
-        # 5. 尝试 scrcpy（适用于实体安卓机）
-        try:
-            res = subprocess.run(["scrcpy", "--version"], capture_output=True, text=True, timeout=2)
-            if "scrcpy" in res.stdout:
-                logger.info("检测到 scrcpy 可用 -> 选中 scrcpy 引擎")
-                return "scrcpy"
-        except Exception:
-            pass
+        # 5. 尝试 scrcpy（适用于实体安卓机，模拟器不支持音频拉取）
+        if is_phone:
+            try:
+                res = subprocess.run(["scrcpy", "--version"], capture_output=True, text=True, timeout=2)
+                if "scrcpy" in res.stdout:
+                    logger.info("检测到 scrcpy 可用 -> 选中 scrcpy 引擎")
+                    return "scrcpy"
+            except Exception:
+                pass
 
         # 6. 兜底 sounddevice
         logger.warning("退化为 sounddevice 引擎。")
