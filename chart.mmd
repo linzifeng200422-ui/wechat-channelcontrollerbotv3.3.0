@@ -1,0 +1,81 @@
+graph LR
+    classDef trigger fill:#10b981,stroke:#047857,stroke-width:2px,color:#fff,rx:8px,ry:8px,font-weight:bold;
+    classDef action fill:#3b82f6,stroke:#1d4ed8,stroke-width:2px,color:#fff,rx:8px,ry:8px;
+    classDef ifNode fill:#f59e0b,stroke:#b45309,stroke-width:2px,color:#fff,rx:8px,ry:8px,font-weight:bold;
+    classDef loop fill:#8b5cf6,stroke:#5b21b6,stroke-width:2px,color:#fff,rx:8px,ry:8px;
+    classDef sys fill:#374151,stroke:#111827,stroke-width:2px,color:#fff,rx:8px,ry:8px;
+
+    subgraph Workflow_1 [1. 脚手架启动]
+        T_Boot["[启动] 执行 ./start.sh"]:::trigger --> A_EnvCheck["[执行] 检查依赖配置"]:::action
+        A_EnvCheck --> IF_Env{"[判断] 配置正常?"}:::ifNode
+        IF_Env -->|异常缺漏| Sys_Halt["[阻断] 提示运行 setup"]:::sys
+        IF_Env -->|正常| IF_Adb{"[判断] ADB连通?"]:::ifNode
+        IF_Adb -->|未连接| A_AdbForce["[执行] 兜底强连内网"]:::action
+        IF_Adb -->|已连接| A_Boot["[执行] 运行 main_gui"]:::action
+        A_AdbForce --> A_Boot
+        A_Boot --> T_Gui["[网关] WebUI 8080端口"]:::trigger
+        T_Gui -. 用户手动触发启动 .-> T_Main["[入口] 拉起主进程 main.py"]:::trigger
+    end
+
+    subgraph Workflow_2 [2. DI 资源依赖注入]
+        T_Main --> C_DI["[执行] 资源单例实例化"]:::action
+        C_DI --> C_ADB["[挂载] ADB与UIA2桥接"]:::action
+        C_DI --> C_OCR["[挂载] EasyOCR识别引擎"]:::action
+        C_DI --> C_Queues["[挂载] 三大无锁Queue"]:::action
+    end
+
+    subgraph Workflow_3 [3. 五大核心异步并行线程网]
+        C_Queues --> L_Audio["[Loop] Thread 1: 物理录音监听"]:::loop
+        C_Queues --> L_Strat["[Loop] Thread 2: 全局策略意图"]:::loop
+        C_Queues --> L_Vision["[Loop] Thread 3: OCR弹幕视觉猎手"]:::loop
+        C_Queues --> L_Brain["[Loop] Thread 4: LLM 大模型总指挥"]:::loop
+        C_Queues --> L_Hand["[Loop] Thread 5: UIA2脏活执行机器手"]:::loop
+
+        L_Audio --> IF_Engine{"[判断] 苹果或模拟器?"}:::ifNode
+        IF_Engine -->|是_macOS| Au_Sck["[执行] SCK 无损系统内录流"]:::action
+        IF_Engine -->|否_模拟器| Au_Mic["[执行] 麦克风与VBC采集"]:::action
+        Au_Sck --> Au_ASR["[转译] FunASR转文字"]:::action
+        Au_Mic --> Au_ASR
+        Au_ASR -. Push to .-> Q_ASR[Queue: asr_text_queue]
+
+        Q_ASR -. Pop from .-> L_Strat
+        L_Strat --> S_Tick["[计算] 沉默倒计时倒数"]:::action
+        S_Tick --> S_Match["[匹配] ASR命中特征词"]:::action
+        S_Match --> S_State["[切分] 更新 current_stage"]:::action
+
+        L_Vision --> V_Snap["[执行] 高速 ADB 截帧"]:::action
+        V_Snap --> V_OCR["[执行] OCR 检测屏幕文本"]:::action
+        V_OCR --> IF_Filter{"[过滤] 有重复或自言语?"]:::ifNode
+        IF_Filter -->|存在违规| Sys_Drop["[拦截] Drop 直接抛弃"]:::sys
+        IF_Filter -->|合法弹幕| Push_Danmu["[提取] 分出用户名与弹幕"]:::action
+        Push_Danmu -. Push to .-> Q_Danmu[Queue: danmu_queue]
+
+        Q_Danmu -. Pop from .-> L_Brain
+        S_State -. 跨线程调用局部状态 .-> L_Brain
+        L_Brain --> B_Prompt["[组装] 融合 Stage 与 弹幕"]:::action
+        B_Prompt --> B_Req["[网络] 异步请求 LLM API"]:::action
+        B_Req -. Push to .-> Q_Reply[Queue: reply_task_queue]
+
+        Q_Reply -. Pop from .-> L_Hand
+        L_Hand --> H_Pre["[执行] 定位发送按钮坐标"]:::action
+        H_Pre --> IF_OcrFail{"[判断] 实时OCR视觉遮挡?"]:::ifNode
+        IF_OcrFail -->|严重遮挡| H_Env["[预案降级] 兜底常驻坐标"]:::action
+        IF_OcrFail -->|寻点完好| H_ActClick["[执行] ADB 原生点击"]:::action
+        H_Env --> H_ActClick
+        H_ActClick --> H_Paste["[输入增强] u2剪贴板静默入"]:::action
+        H_Paste --> H_Final["[执行闭环] 点击发送按钮"]:::action
+        H_Final -. UI 操作 .-> Sys_Client["[终端] 物理送出渲染"]:::sys
+    end
+
+    subgraph Workflow_4 [4. Watchdog 高可用机制]
+        T_Watch["[检测器] 定时心跳"]:::trigger --> W_GC{"[判断] 开播满5分钟?"]:::ifNode
+        W_GC -->|是| Act_Gc["[强刷] 阻断型gc归拢内存"]:::action
+        Act_Gc --> W_Cache["[强刷] 清理弹幕并发ID池"]:::action
+        W_GC -->|否| W_Cache
+        
+        W_Cache --> W_CheckThread{"[判断] 5大线程有死锁悬停?"]:::ifNode
+        W_CheckThread -->|发现挂起| Sys_Respawn["[高可用自愈] 重启守护异常区"]:::sys
+        W_CheckThread -->|指标健康| IF_AdbWatch{"[判断] ADB 隧道断链?"]:::ifNode
+        
+        IF_AdbWatch -->|Offline| Sys_Harakiri["[雷霆自愈] kill重启动UIA2"]:::sys
+    end
