@@ -59,9 +59,14 @@ class ADBController:
         "realme", "oneplus", "pixel", "redmi", "honor", "meizu",
         "zte", "lenovo", "motorola", "sony", "lg", "nokia",
       ]
+      # 排除已知的非手机 USB 外设（键盘、鼠标、接收器等）
+      exclude_keywords = ["keyboard", "mouse", "receiver", "hub", "charger", "cable", "headset", "earphone"]
       for line in result.stdout.split("\n"):
         if '"USB Product Name"' in line or '"USB Vendor Name"' in line:
           val = line.split("=")[-1].strip().strip('"').lower()
+          # 排除外设
+          if any(ex in val for ex in exclude_keywords):
+            continue
           for kw in android_keywords:
             if kw in val:
               usb_androids.append(val)
