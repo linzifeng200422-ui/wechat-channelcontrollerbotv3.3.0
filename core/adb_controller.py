@@ -99,6 +99,61 @@ class ADBController:
       logger.error("执行 adb devices 出错: %s", e)
     return devices
 
+  @staticmethod
+  def get_device_info(device_serial: str) -> dict:
+    """
+    通过 ADB 查询设备详细信息（品牌/型号/安卓版本/分辨率）。
+    返回字典，查询失败的字段为空字符串。
+    """
+    info = {
+      "serial": device_serial,
+      "brand": "",
+      "model": "",
+      "android_version": "",
+      "sdk_version": "",
+      "resolution": "",
+      "device_type": "",  # 物理真机 / 模拟器
+    }
+
+    # 根据设备地址特征判断类型
+    _emu_prefixes = ("127.0.0.1", "emulator", "localhost", "10.0.2.")
+    info["device_type"] = "模拟器" if any(device_serial.startswith(p) for p in _emu_prefixes) else "物理真机"
+
+    # 批量读取设备属性（合并为一条命令减少延迟）
+    prop_keys = {
+      "brand": "ro.product.brand",
+      "model": "ro.product.model",
+      "android_version": "ro.build.version.release",
+      "sdk_version": "ro.build.version.sdk",
+    }
+    for field, prop in prop_keys.items():
+      try:
+        result = subprocess.run(
+          ["adb", "-s", device_serial, "shell", "getprop", prop],
+          capture_output=True, text=True, timeout=3
+        )
+        val = result.stdout.strip()
+        if val:
+          info[field] = val
+      except Exception:
+        pass
+
+    # 查询屏幕分辨率
+    try:
+      result = subprocess.run(
+        ["adb", "-s", device_serial, "shell", "wm", "size"],
+        capture_output=True, text=True, timeout=3
+      )
+      # 输出格式：Physical size: 1080x2340
+      for line in result.stdout.strip().split("\n"):
+        if "size" in line.lower():
+          info["resolution"] = line.split(":")[-1].strip()
+          break
+    except Exception:
+      pass
+
+    return info
+
   def __init__(self, config: AppConfig = None):
     if config is None:
       # 如果没有传入 config，则从环境变量加载
