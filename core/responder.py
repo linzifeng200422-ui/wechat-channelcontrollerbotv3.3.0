@@ -180,6 +180,9 @@ class Responder:
         "screen_aware": True,
     }
     
+    # 指令直通标记：generate_reply 命中指令后标记，send_reply 中绕过沉默/去重
+    self._last_cmd_echo = False
+    
     # 策略3：发送历史环形缓冲区，防止发送极度类似的话术
     self._sent_history = deque(maxlen=10)
 
@@ -242,12 +245,44 @@ class Responder:
 
     # 策略7：指令跟随直通（正则拦截），取决于UI开关
     if self._strategy_switches.get('cmd_echo', True):
-        cmd_match = re.search(r'[扣打加回回复留言][一二三四五六七八九十\d]', message)
+        # 只取最后一句进行指令匹配，避免旧上下文中的指令误命中
+        last_sentence = message.strip().rsplit(' ', 1)[-1] if ' ' in message else message
+        _CN_DIGIT_MAP = str.maketrans('一二三四五六七八九十', '1234567890')
+
+        # 模式1：「扣/打/刷/加」+ 可选间隔词 + 数字
+        #   匹配：扣1、扣个1、打个1、刷1、刷一波666、公屏扣个1
+        m1 = re.search(r'[扣打刷加][个了一下波\s]*([一二三四五六七八九十\d]+)', last_sentence)
+        # 模式2：反向语序「把X扣/打/刷在」
+        #   匹配：把1扣在公屏上、把一打在屏幕上
+        m2 = re.search(r'把\s*([一二三四五六七八九十\d]+)\s*[扣打刷]', last_sentence)
+        # 模式3：「来个/来波/整个」+ 数字
+        #   匹配：来个666、来波1、整个1
+        m3 = re.search(r'[来整][个波一]\s*([一二三四五六七八九十\d]+)', last_sentence)
+        # 模式4：文字指令「扣+关键词」
+        #   匹配：扣已拍、扣想要、扣需要、扣已关注
+        m4 = re.search(r'扣[个了一下\s]*(已拍|想要|需要|已关注|有|要|买了|抢到了|收到了)', last_sentence)
+        # 模式5：「X扣起来/刷起来/打起来」（无指定数字，默认1）
+        #   匹配：扣起来、1刷起来、小1扣起来不要停
+        m5 = re.search(r'([一二三四五六七八九十\d]*)\s*[扣刷打]起来', last_sentence)
+
+        cmd_match = m1 or m2 or m3
         if cmd_match:
-            digit = cmd_match.group()[-1]
-            digit = digit.translate(str.maketrans('一二三四五六七八九十', '1234567890'))
-            logger.info("⚡ 命中指令直通，直接回复: %s", digit)
-            return digit
+            raw = cmd_match.group(1)
+            result = raw.translate(_CN_DIGIT_MAP)
+            logger.info("⚡ 命中指令直通(数字)，直接回复: %s", result)
+            self._last_cmd_echo = True
+            return result
+        if m4:
+            result = m4.group(1)
+            logger.info("⚡ 命中指令直通(文字)，直接回复: %s", result)
+            self._last_cmd_echo = True
+            return result
+        if m5:
+            raw = m5.group(1)
+            result = raw.translate(_CN_DIGIT_MAP) if raw else "1"
+            logger.info("⚡ 命中指令直通(起来)，直接回复: %s", result)
+            self._last_cmd_echo = True
+            return result
 
     # 1. LLM 智能回复
     client = self._get_llm_client()
@@ -700,8 +735,12 @@ class Responder:
         logger.debug("等待锁期间进入冷却，放弃发送（阶段 %s）", sales_stage)
         return False
 
-      # 策略2：沉默概率计算。只有满足冷却后，才抛硬币决定是否跳过本次发言
-      if self._strategy_switches.get('silence_skip', True):
+      # 指令直通标记：命中 cmd_echo 的结果需要绕过沉默和去重
+      is_cmd = getattr(self, '_last_cmd_echo', False)
+      self._last_cmd_echo = False  # 立即重置，防止后续非指令消息误用
+
+      # 策略2：沉默概率计算。指令直通结果不参与沉默跳过（主播喊扣1时真人100%执行）
+      if self._strategy_switches.get('silence_skip', True) and not is_cmd:
         skip_prob = _STAGE_SKIP_PROB.get(sales_stage, 0.2)
         if random.random() < skip_prob:
           logger.info("👻 真人行为模拟：本轮沉默跳过发弹幕 (跳过概率: %.0f%%)", skip_prob * 100)
@@ -709,8 +748,8 @@ class Responder:
           self._last_reply_time = time.time()
           return False
         
-      # 策略3：强去重记忆拦截
-      if self._strategy_switches.get('dedup_memory', True):
+      # 策略3：强去重记忆拦截。指令直通结果不参与去重（连续扣1是正常行为）
+      if self._strategy_switches.get('dedup_memory', True) and not is_cmd:
         if self._is_too_similar(reply_text):
           logger.warning("♻️ 拦截极度相似弹幕: %s", reply_text)
           # 不重置冷却，让下一次有效的话题尽早发出来
