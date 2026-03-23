@@ -616,7 +616,7 @@ def _api_start_internal(data):
                 _adb.tap(_w // 2, _h // 2)
                 logging.getLogger('__main__').info("退出检测：底部特征未命中，点击屏幕唤醒弹幕后重试...")
                 import time as _t
-                _t.sleep(1.5)
+                _t.sleep(1.0)
                 # 重新截图 OCR
                 _exit_img2 = _adb.screenshot()
                 if _exit_img2 is not None:
