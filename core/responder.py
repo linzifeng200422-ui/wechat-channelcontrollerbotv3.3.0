@@ -668,9 +668,10 @@ class Responder:
     if chat_pos:
       self.adb.tap(chat_pos[0], chat_pos[1])
     else:
-      logger.warning("未找到「聊一聊」按钮，使用兜底坐标")
-      cx, cy = map(int, self.config.CHAT_BTN_POS.split(','))
-      self.adb.tap(cx, cy)
+      logger.error("🛑 致命拦截：全自动 OCR 未在当前屏幕上找到「聊一聊/说点什么」等互动按钮。")
+      logger.error("👉 原因 1：手机可能已锁屏，或按错退出了视频号直播间。")
+      logger.error("👉 原因 2：界面被其他弹窗遮挡。为了安全，已放弃本次盲目点击。")
+      return False
 
     # ========== 根据设备类型分流 ==========
     if self.adb.is_physical_device:

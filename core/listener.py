@@ -119,9 +119,38 @@ class DanmuListener:
       if img is None:
         raise RuntimeError("截图失败")
 
-      # 2. 动态获取裁剪弹幕区域
-      region_str = self.config.DANMU_REGION
-      x1, y1, x2, y2 = tuple(int(x) for x in region_str.split(","))
+      # 2. 动态获取裁剪弹幕区域 (全自动跨分辨率坐标演算)
+      if not hasattr(self, '_dynamic_danmu_region') or self._dynamic_danmu_region is None:
+        arr = np.array(img)
+        h, w = arr.shape[:2]
+        crop_y = int(h * 0.5)
+        cropped = arr[crop_y:, :, :]
+        
+        logger.info("正在执行首次屏幕结构 OCR 扫描，全自动演算弹幕坐标框...")
+        res = self._reader.readtext(cropped)
+        btn_y = None
+        for (bbox, text, conf) in res:
+          if conf > 0.3 and any(kw in text for kw in ["聊一聊", "说点什么", "参与讨论", "写评论"]):
+            ys = [p[1] for p in bbox]
+            btn_y = int((min(ys) + max(ys)) / 2) + crop_y
+            break
+            
+        if btn_y:
+          # 反向向上推算弹幕安全区域:
+          # 底边稍微离按钮远一点，顶边是按钮往上的 40% 屏幕高度，宽度取 70% 屏宽
+          y2 = btn_y - int(h * 0.02)
+          y1 = max(0, btn_y - int(h * 0.40))
+          x1 = 0
+          x2 = int(w * 0.70)
+          self._dynamic_danmu_region = (x1, y1, x2, y2)
+          logger.info("✨ 自动弹幕坐标推算成功！基于按钮(y=%d)获得真实框: %s", btn_y, self._dynamic_danmu_region)
+        else:
+          logger.warning("⚠️ 屏幕半下部未检测到「聊一聊」按钮。是否未进入直播间？")
+          logger.warning("暂且采用 .env 的预设备份坐标。")
+          region_str = self.config.DANMU_REGION
+          self._dynamic_danmu_region = tuple(int(x) for x in region_str.split(","))
+
+      x1, y1, x2, y2 = self._dynamic_danmu_region
       crop = img.crop((x1, y1, x2, y2))
 
       # 3. OCR 识别
