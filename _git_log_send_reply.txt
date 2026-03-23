@@ -1,0 +1,5526 @@
+commit 4cd42e9ccca83a23f08f0f2df858f8bb1fa811b4
+Author: linzifeng200422-ui <linzifeng200422@gmail.com>
+Date:   Mon Mar 23 16:41:55 2026 +0800
+
+    自动同步: 2026-03-23 16:41:55
+
+diff --git a/_git_log.txt b/_git_log.txt
+new file mode 100644
+index 0000000..946ed91
+--- /dev/null
++++ b/_git_log.txt
+@@ -0,0 +1,790 @@
++commit 1b0dbfcb6a2dc26f49a9ae6b5edfd3eab3a91496
++Author: linzifeng200422-ui <linzifeng200422@gmail.com>
++Date:   Mon Mar 23 15:30:53 2026 +0800
++
++    自动同步: 2026-03-23 15:30:53
++
++diff --git a/core/responder.py b/core/responder.py
++new file mode 100644
++index 0000000..79a710a
++--- /dev/null
+++++ b/core/responder.py
++@@ -0,0 +1,778 @@
+++"""
+++responder.py — 基于 ADB + LLM 的微信视频号直播弹幕智能回复
+++
+++发送流程（多级降级 + 防漏验证）：
+++  1. UIA2 节点扫描定位「聊一聊」→ OCR 截屏定位 → 硬配置坐标兜底
+++  2. UIA2 剪贴板粘贴中文 → 检查返回值
+++  3. UIA2 节点扫描定位「发送」→ OCR 截屏定位 → 硬配置坐标兜底
+++  4. 像素差对比验证 → 暴击补偿重试 → 强制 back 破局
+++  失败自动重试 1 次
+++
+++回复生成（三级降级）：
+++  1. LLM 智能回复（含销售阶段 + 商品上下文 Prompt）
+++  2. 关键词规则匹配引擎
+++  3. 12 销售阶段兜底话术池随机抽取
+++"""
+++import os
+++import random
+++import time
+++import threading
+++import re
+++from collections import deque
+++from datetime import date
+++
+++import easyocr
+++import numpy as np
+++from openai import OpenAI
+++
+++from config.settings import AppConfig
+++from core.adb_controller import ADBController
+++from utils.logger import setup_logger
+++
+++logger = setup_logger(__name__)
+++
+++# 截图比较时取屏幕底部 1/5 区域，键盘弹出/消失会导致该区域大幅变化
+++_BOTTOM_RATIO = 0.2
+++# 像素变化阈值：底部区域平均像素差 > 此值 → 认为界面发生了变化
+++_PIXEL_DIFF_THRESHOLD = 15
+++
+++# 针对 12 个销售阶段配置不同的弹幕冷却时间（秒）
+++# key 与 SalesStage 枚举名对齐，作为「一个真实粉丝」的合理发言间隔，避免过快被判定为水军
+++_STAGE_COOLDOWN_MAP = {
+++    "HOOK_RETENTION": 8,        # 悬念留人（不怎么说话）
+++    "ENGAGEMENT_TAGGING": 8,    # 互动打标签
+++    "PAIN_POINT": 8,            # 痛点挖掘
+++    "SOLUTION_ITCH": 6,         # 提供方案
+++    "CORE_ENDORSEMENT": 6,      # 核心卖点
+++    "VISUAL_PROOF": 6,          # 场景验货
+++    "PRICE_ANCHOR": 5,          # 竞品对比
+++    "PRICE_REVEAL": 5,          # 破底价
+++    "BONUS_STACKING": 5,        # 赠品叠加
+++    "URGENCY_SCARCITY": 4,      # 限时限量（开始活跃）
+++    "CALL_TO_ACTION": 4,        # 逼单倒数（最活跃）
+++    "RISK_REVERSAL": 5,         # 售后兜底
+++}
+++
+++# 策略2：各阶段沉默概率（0~1），模拟真人偶尔走神不说话
+++# 注意：概率不能太高，否则结合 ASR 间歇（阶段频繁重置到 HOOK）会导致完全不发言
+++_STAGE_SKIP_PROB = {
+++    "HOOK_RETENTION": 0.15,     # 15% 偶尔走神
+++    "ENGAGEMENT_TAGGING": 0.1,
+++    "PAIN_POINT": 0.1,
+++    "SOLUTION_ITCH": 0.1,
+++    "CORE_ENDORSEMENT": 0.1,
+++    "VISUAL_PROOF": 0.1,
+++    "PRICE_ANCHOR": 0.1,
+++    "PRICE_REVEAL": 0.05,
+++    "BONUS_STACKING": 0.05,
+++    "URGENCY_SCARCITY": 0.05,   # 高潮期几乎不跳过
+++    "CALL_TO_ACTION": 0.05,
+++    "RISK_REVERSAL": 0.1,
+++}
+++
+++# 12 个销售阶段的兜底话术池（在无网络/无大模型时随机抽取，每阶段20条起）
+++# key 与 SalesStage 枚举名对齐
+++_STAGE_FALLBACK_POOL = {
+++    "HOOK_RETENTION": [
+++        "哇今天讲什么好东西", "刚好刷到，看看", "这是啥品种呀", "这个看起来有点意思", "这颜值绝了",
+++        "先观望一下", "刚进来，主播再说遍", "这东西实用吗", "感觉好高级的样子", "有点心动了",
+++        "看着质感不错", "想看实物细节", "主播再展示一下呗", "这个是什么材质的啊", "好特别的设计"
+++    ],
+++    "ENGAGEMENT_TAGGING": [
+++        "1", "扣1了", "想要想要", "点赞啦", "已分享",
+++        "想要这个！", "关注主播啦", "怎么买呀", "求个福袋", "看看我看看我",
+++        "想要", "来了来了", "1111", "点赞点赞", "互动一波"
+++    ],
+++    "PAIN_POINT": [
+++        "太真实了，我之前买的就坏了", "确实有这个烦恼", "之前踩过坑，心累", "对对对，深有体会", "说中我痛点了",
+++        "以前买的都不好用", "扎心了", "遇到过同样的问题", "确实不好挑", "这问题怎么破"
+++    ],
+++    "SOLUTION_ITCH": [
+++        "这个设计绝绝子", "竟然还能这么用", "感觉能解决大问题", "这个功能好实用", "好神奇啊",
+++        "长在我的审美上了", "这个可以有", "看着很省事", "懒人福音呀", "能近点看看吗"
+++    ],
+++    "CORE_ENDORSEMENT": [
+++        "用料好扎实", "细节做得很到位", "这质感没得说", "不愧是大牌平替", "看着质量真不错",
+++        "近看真的很精细", "这做工绝了", "我看得很清楚，挺好", "品质看着在线", "买过别家的没这个好"
+++    ],
+++    "VISUAL_PROOF": [
+++        "这也太好看了吧", "送人倍有面子", "实物原来这么美", "看着就好诱人", "日常用太合适了",
+++        "放办公室刚刚好", "这效果也太明显了", "这也太搭了吧", "好想马上拥有", "我感觉我能天天用"
+++    ],
+++    "PRICE_ANCHOR": [
+++        "平时肯定不止这个价", "实体店看好贵", "这做工卖这个价算良心了", "省吃俭用也想买", "赚到了感觉",
+++        "比我想象的便宜", "性价比确实高", "这牌子平时不怎么打折", "看着像几百块的", "这波不亏"
+++    ],
+++    "PRICE_REVEAL": [
+++        "这价？真的假的", "太划算了吧", "这价格有点心动", "这波羊毛我要薅", "绝了这价",
+++        "不敢相信", "我要买我要买", "这价格爱了爱了", "太香了吧", "这个价可以试错"
+++    ],
+++    "BONUS_STACKING": [
+++        "还送这么多呀", "赠品看着好实在", "一套下来挺值的", "大方啊主播", "赠品我都想要",
+++        "这也太丰盛了吧", "买一送N吗", "赠送的这些正好用得上", "感觉捡到宝了", "加量不加价"
+++    ],
+++    "URGENCY_SCARCITY": [
+++        "怎么库存这么少", "啊？就剩这点了？", "我要去拍了", "纠结了一下差点没抢到", "还有吗还有吗",
+++        "刷新就没库存了...", "吓得我赶紧下单", "这掉得也太快了吧", "还能加点库存吗", "太难抢了吧"
+++    ],
+++    "CALL_TO_ACTION": [
+++        "买来试试看", "忍不住下了单", "已拍，期待收货", "买了买了", "直接拿下",
+++        "给自己买个礼物", "先拍为敬", "已经买好啦", "下单成功", "给自己安排上了"
+++    ],
+++    "RISK_REVERSAL": [
+++        "能退换那就放心了", "有运费险可以盲入", "售后有保障就行", "这服务可以的", "打消了我的顾虑",
+++        "这下可以闭眼入了", "试错成本为0", "那我也来试试", "感觉挺靠谱", "买来试试先"
+++    ],
+++}
+++
+++
+++def _screen_changed(img_before, img_after, region_ratio=_BOTTOM_RATIO) -> bool:
+++  """
+++  比较两张截图的底部区域，判断界面是否发生了明显变化
+++
+++  键盘弹出/消失、输入框出现/消失都会导致底部大面积像素变化
+++  """
+++  if img_before is None or img_after is None:
+++    return False
+++  try:
+++    arr1 = np.array(img_before)
+++    arr2 = np.array(img_after)
+++    # 取底部区域
+++    h = arr1.shape[0]
+++    y_start = int(h * (1 - region_ratio))
+++    crop1 = arr1[y_start:, :, :3].astype(float)
+++    crop2 = arr2[y_start:, :, :3].astype(float)
+++    # 尺寸不一致时跳过比较
+++    if crop1.shape != crop2.shape:
+++      return False
+++    diff = np.mean(np.abs(crop1 - crop2))
+++    logger.debug("底部区域像素差: %.1f (阈值 %d)", diff, _PIXEL_DIFF_THRESHOLD)
+++    return diff > _PIXEL_DIFF_THRESHOLD
+++  except Exception as e:
+++    logger.debug("截图比较异常: %s", e)
+++    return False
+++
+++
+++class Responder:
+++  """基于 ADB + LLM 的直播间智能弹幕回复"""
+++
+++  # 防封：每日最大发送条数（超限后自动停发，防止被标记为水军）
+++  DAILY_SEND_LIMIT = 200
+++  # 防封：连续发送多少条后触发冷却翻倍
+++  CONSECUTIVE_THRESHOLD = 5
+++
+++  def __init__(self, app_config: AppConfig = None, adb=None, ocr_reader=None):
+++    if app_config is None:
+++        app_config = AppConfig.from_env()
+++    self.config = app_config
+++    self.persona = self.config.BOT_PERSONA
+++    self._last_reply_time = 0.0
+++    self.adb = adb
+++    
+++    # 策略开关：前端 UI 会注入配置到此字典，默认全部开启
+++    self._strategy_switches = {
+++        "cmd_echo": True,
+++        "jitter_delay": True,
+++        "silence_skip": True,
+++        "dedup_memory": True,
+++        "emotion_follow": True,
+++        "typo_humanize": True,
+++        "screen_aware": True,
+++    }
+++    
+++    # 策略3：发送历史环形缓冲区，防止发送极度类似的话术
+++    self._sent_history = deque(maxlen=10)
+++
+++    # 并发发送锁（防止多个线程同时调用 do_send 导致 ADB 抢占、像素差验证错乱）
+++    self._send_lock = threading.Lock()
+++
+++    # OCR reader（优先使用外部传入的共享实例）
+++    self._ocr = ocr_reader
+++
+++    # 坐标缓存：记住上次 OCR 成功定位到的按钮坐标，下次直接复用谱过 OCR
+++    # 格式: {"key": {"pos": (x, y), "ts": time.time()}}
+++    # 缓存 TTL: 5分钟，超过后强制重新 OCR（防止直播间切换场景后坐标漂移）
+++    self._cached_pos: dict[str, dict] = {}
+++    # UIA2 盲区标记：微信直播间的 UI 树是空的，首次确认后直接跳过 UIA2 省 3-5s
+++    self._uia2_blind = False
+++
+++    # LLM 客户端对象与当前缓存的 Key
+++    self._client = None
+++    self._cached_api_key = None
+++
+++    # ===== 防封：每日消息计数 =====
+++    self._daily_count = 0
+++    self._daily_date = date.today()
+++
+++    # ===== 防封：连续发送计数 + 冷却递增 =====
+++    # 连续发 N 条后冷却翻倍，空闲 15 分钟后重置
+++    self._consecutive_sends = 0
+++    self._last_consecutive_reset = time.time()
+++
+++    # [关键优化] 提前在后台线程预热 EasyOCR（避免懒加载时 ~65s 阻塞导致 UIA2 session 超时失效）
+++    # 外部传入了 ocr_reader 则直接复用，不重复加载
+++    if self._ocr is None:
+++      import threading as _threading
+++      def _warmup():
+++        logger.info("后台预热 EasyOCR 模型（避免首次发送时阻塞）...")
+++        self._ocr = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
+++        logger.info("EasyOCR 预热完成，首次发送将零延迟加载")
+++      _threading.Thread(target=_warmup, daemon=True, name="EasyOCR-Warmup").start()
+++
+++
+++  def _get_llm_client(self):
+++    """延迟并动态实例化 OpenAI 客户端，当 API Key 改变时自动重建"""
+++    current_key = self.config.LLM_API_KEY
+++    if not current_key or current_key == "your_api_key_here":
+++      return None
+++
+++    if self._client is None or self._cached_api_key != current_key:
+++      logger.info("动态初始化或重建 LLM 客户端: [%s]", self.config.LLM_MODEL)
+++      self._client = OpenAI(api_key=current_key, base_url=self.config.LLM_API_BASE)
+++      self._cached_api_key = current_key
+++
+++    return self._client
+++
+++  def generate_reply(self, username: str, message: str, sales_stage: str = "默认阶段", product_info: str = "当前主推品") -> str:
+++    """
+++    结合 LLM 人设生成智能回复
+++    注：username 参数为兼容遗留接口保留，在新版真实消费者 prompt 中不再送入 LLM，仅用于日志
+++    """
+++    logger.info("收到 [%s]: %s (阶段: %s)", username, message, sales_stage)
+++
+++    # 策略7：指令跟随直通（正则拦截），取决于UI开关
+++    if self._strategy_switches.get('cmd_echo', True):
+++        cmd_match = re.search(r'[扣打加回回复留言][一二三四五六七八九十\d]', message)
+++        if cmd_match:
+++            digit = cmd_match.group()[-1]
+++            digit = digit.translate(str.maketrans('一二三四五六七八九十', '1234567890'))
+++            logger.info("⚡ 命中指令直通，直接回复: %s", digit)
+++            return digit
+++
+++    # 1. LLM 智能回复
+++    client = self._get_llm_client()
+++    if client:
+++      try:
+++        # 构建真实消费者视角的 System Prompt（融入6大消费者弹幕行为类型）
+++        # 策略4/5b 动态影响 Prompt
+++        emotion_rule = (f"4. 情绪跟随：感知主播话语中的情绪（激动/平缓/搞笑），你的回复必须同步相应的情绪浓度。\n" 
+++                        if self._strategy_switches.get('emotion_follow', True) else "")
+++        screen_rule = (f"5. 屏幕感知限制：你是隔着手机屏幕看直播的，闻不到气味、摸不到质感、尝不到味道。\n"
+++                       f"   所以不能说'好香啊''好滑''好甜'这种需要亲身体验的话。\n"
+++                       f"   要用间接表达：'看着就好香的样子''感觉应该很甜吧''香不香呀想种一盆'。\n"
+++                       if self._strategy_switches.get('screen_aware', True) else "")
+++
+++        context_prompt = (
+++            f"{self.persona}\n\n"
+++            f"【直播间当前状态】\n"
+++            f"- 销售阶段: {sales_stage}\n"
+++            f"- 商品信息: {product_info}\n"
+++            f"【核心要求】\n"
+++            f"1. 跟随指令：主播说'扣1''打1''想要的扣XX'时，直接回'1'或对应内容，不要多说。\n"
+++            f"2. 贴合商品：从主播话里判断卖什么（水果/花卉/护肤品/服装等），回复要具体。\n"
+++            f"   例：卖水果→'看着好甜的样子'；卖花→'好漂亮想养一盆'；卖衣服→'这颜色我喜欢'。\n"
+++            f"3. 禁止场控话术：禁止说'冲''抢''手慢无''左下角''上车''拍了拍了'等煽动性用语。\n"
+++            f"{emotion_rule}"
+++            f"{screen_rule}"
+++            f"6. 自然多样：随机使用以下消费者行为之一：\n"
+++            f"   - 好奇提问（'这个能放多久呀''适合油皮吗'）\n"
+++            f"   - 真实感受（'看着好诱人啊''这颜色也太美了'）\n"
+++            f"   - 犹豫纠结（'想买又怕踩雷''买大的还是小的好'）\n"
+++            f"   - 体验分享（'我之前买过类似的挺好用''上次买的还没吃完呢'）\n"
+++            f"   - 关心细节（'能保存多久''会不会掉色''包不包邮'）\n"
+++            f"   - 简短赞叹（'哇好香啊''这也太好看了吧'）\n"
+++        )
+++
+++        response = client.chat.completions.create(
+++          model=self.config.LLM_MODEL,
+++          messages=[
+++            {"role": "system", "content": context_prompt},
+++            {"role": "user",
+++             "content": f"主播刚才说：{message}\n你作为消费者自然回一句弹幕（15字内，贴合商品，像真人打字）："}
+++          ],
+++          max_tokens=30,
+++          temperature=0.85
+++        )
+++        reply = response.choices[0].message.content.strip()
+++        # 去掉可能的引号包裹
+++        reply = reply.strip('"\'""\u2018\u2019')
+++        logger.debug("LLM 回复(阶段: %s): %s", sales_stage, reply)
+++        return self._humanize(reply)
+++      except Exception as e:
+++        logger.error("LLM 调用失败，降级到本地规则: %s", e)
+++
+++    # 2. 本地规则兜底
+++    return self._humanize(self._rule_based_reply(message, sales_stage))
+++
+++  def _humanize(self, text: str) -> str:
+++    """策略5：低概率对文本做微扰，添加语气词或去标点，模拟真人打字不规范习惯"""
+++    if not self._strategy_switches.get('typo_humanize', True):
+++        return text
+++
+++    # 85% 概率不做任何处理，避免画蛇添足
+++    if random.random() > 0.15:
+++        return text
+++        
+++    mutations = [
+++        lambda t: t.rstrip('。！？~，'),           # 去标点
+++        lambda t: t + random.choice(['啊','呀','哦','嘞','噢','哈']),  # 加语气词
+++        lambda t: t[0] + t if len(t) > 2 and random.random() > 0.5 else t,  # 首字重复（如好好看）
+++    ]
+++    try:
+++        return random.choice(mutations)(text)
+++    except Exception:
+++        return text
+++
+++  def _is_too_similar(self, new_reply: str) -> bool:
+++    """策略3：Jaccard相似度查重，避免重复发言暴露机器人身份"""
+++    if len(new_reply) <= 1: # 扣1 这种不算重复
+++        return False
+++        
+++    s1 = set(new_reply)
+++    for old in self._sent_history:
+++        s2 = set(old)
+++        similarity = len(s1 & s2) / max(len(s1 | s2), 1)
+++        if similarity > 0.6:  # 字符级重合度超过 60% 判定为相似
+++            return True
+++    return False
+++
+++  @staticmethod
+++  def _rule_based_reply(message: str, sales_stage: str = "默认阶段") -> str:
+++    """锚定式规则引擎（LLM 降级兜底），多条随机避免重复暴露水军痕迹"""
+++    # 1. 犹豫不决型 → 探究与纠结
+++    hesitate = [
+++      (["太贵", "贵了", "便宜", "价格", "性价比"], [
+++          "有点小贵呀，再蹲蹲看", "这价格能再少点吗主播", "感觉有点贵，纠结", "性价比高吗大家觉得", "等个发车好价"
+++      ]),
+++      (["好用吗", "值不值", "值吗", "划算", "效果好不好"], [
+++          "有谁收到用过的说说吗", "这个好用不？", "纠结没用过不知道行不行", "一直在观望，好不好呀", "有人踩过坑吗，求真实评价"
+++      ]),
+++      (["别人家", "别家", "其他家", "同款"], [
+++          "我之前买过别家的不太行", "这家质量会更好吗", "对比了好几家看晕了", "买过别家的不行，想试试这个", "这家靠谱吗"
+++      ]),
+++    ]
+++    # 2. 明确需求型 → 问细节
+++    intent = [
+++      (["怎么卖", "多少钱", "价格", "几号链接", "买哪个"], [
+++          "主播这个怎么卖呀", "是几号链接？", "价格能再给力点不", "哪个颜色好看推荐下", "想要，在哪看链接"
+++      ]),
+++      (["发什么快递", "快递", "包邮", "几天能到"], [
+++          "发什么快递呢", "几天能收到呀急用", "包不包邮啊", "能不能发顺丰", "急件，能发快点吗"
+++      ]),
+++      (["发货", "什么时候", "多久到", "安排发货"], [
+++          "今天拍今天能发吗", "最快什么时候能发走", "能帮忙加急发货吗", "大概几天到呀", "拍了什么时候发"
+++      ]),
+++      (["有没有", "有XX", "有黑色", "有白色", "尺码", "适合"], [
+++          "还有其他颜色吗", "偏胖能穿吗主播", "尺码准不准？", "有适合我的码吗", "平时穿M这个拍多大"
+++      ]),
+++      (["怎么买", "怎么下单", "在哪买", "链接在哪", "购物车"], [
+++          "没看到链接呀", "怎么拍啊", "是拍一发多少", "是这个链接吗", "在哪里看"
+++      ]),
+++    ]
+++    # 3. 凑热闹型 → 真实感受
+++    vibe = [
+++      (["好看", "好不好", "怎么样", "漂亮", "绝绝子"], [
+++          "我也觉得好看", "这颜值绝了呀", "审美到位", "看着是挺不错的", "心动了怎么办"
+++      ]),
+++      (["厉害", "666", "牛", "nb", "顶"], [
+++          "主播好厉害", "哈哈哈太强了", "学到了学到了", "这个设计很巧啊", "今天长见识了"
+++      ]),
+++      (["哈哈", "笑死", "可爱", "有意思"], [
+++          "哈哈哈有意思", "笑发财了我", "主播太搞笑了", "氛围真好", "很有意思"
+++      ]),
+++    ]
+++    # 4. 质量/正品 → 谨慎跟风
+++    trust = [
+++      (["质量", "正品", "假的", "靠谱吗", "保真"], [
+++          "质量真有这么神吗", "有售后吗质量不好包退不", "靠不靠谱呀有点虚", "质量过关的话想入", "怕踩雷先看看大家怎么说"
+++      ]),
+++    ]
+++
+++    for group in [hesitate, intent, vibe, trust]:
+++      for keywords, replies in group:
+++        if any(kw in message for kw in keywords):
+++          reply = random.choice(replies)
+++          logger.debug("规则匹配 [%s]: %s", keywords[0], reply)
+++          return reply
+++
+++    # 如果没匹配上特定问题，且处于 12 阶段之一，则随机抽取一条阶段神回复兜底
+++    if sales_stage in _STAGE_FALLBACK_POOL:
+++      reply = random.choice(_STAGE_FALLBACK_POOL[sales_stage])
+++      logger.debug("阶段兜底匹配 [%s]: %s", sales_stage, reply)
+++      return reply
+++
+++    # 没匹配且不在 12 阶段中，不回防暴露
+++    return ""
+++
+++  def _ensure_ocr(self):
+++    """惰性初始化 OCR reader（首次调用时才加载模型）"""
+++    if self._ocr is None:
+++      logger.info("初始化 EasyOCR（仅首次）...")
+++      self._ocr = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
+++    return self._ocr
+++
+++  def _find_button_pos(self, img, keyword: str) -> tuple | None:
+++    """
+++    用 OCR 在截图上定位按钮文字的中心坐标
+++    
+++    优化策略：只裁剪屏幕底部 1/3 区域进行 OCR 推理
+++    按钮（聊一聊/发送）永远在屏幕下半部分，裁剪后推理面积减少 ~66%，速度提升 2-3 倍
+++    返回的坐标已换算回全屏绝对坐标
+++    """
+++    if img is None:
+++      return None
+++    try:
+++      reader = self._ensure_ocr()
+++      arr = np.array(img)
+++      h = arr.shape[0]
+++      # 只取底部 1/2 进行 OCR，适配不同屏占比的实机
+++      crop_y = int(h * 0.5)
+++      cropped = arr[crop_y:, :, :]
+++      
+++      results = reader.readtext(cropped)
+++      for (bbox, text, conf) in results:
+++        if conf < 0.3:
+++          continue
+++        if keyword in text.strip():
+++          xs = [p[0] for p in bbox]
+++          ys = [p[1] for p in bbox]
+++          cx = int((min(xs) + max(xs)) / 2)
+++          cy = int((min(ys) + max(ys)) / 2) + crop_y
+++          logger.debug("OCR 定位 '%s' → (%d, %d) [裁剪区域]", keyword, cx, cy)
+++          # 缓存成功坐标，带时间戳实现 TTL 期限
+++          self._cached_pos[keyword] = {"pos": (cx, cy), "ts": time.time()}
+++          return (cx, cy)
+++    except Exception as e:
+++      logger.debug("OCR 定位 '%s' 失败: %s", keyword, e)
+++    return None
+++
+++  def _find_button_cached_or_ocr(self, keywords: list, img=None) -> tuple | None:
+++    """
+++    三级加速定位：缓存坐标（TTL 5min）→ 局部 OCR → None
+++    绝大多数时候直接命中缓存（0ms），只有首次或 TTL 到期时才跑 OCR
+++    """
+++    _CACHE_TTL = 300  # 5分钟失效，防止直播间切换场景后老坐标漂移
+++    now = time.time()
+++
+++    # 第一级：缓存命中（瞬间返回）
+++    for kw in keywords:
+++      if kw in self._cached_pos:
+++        entry = self._cached_pos[kw]
+++        if now - entry["ts"] < _CACHE_TTL:
+++          pos = entry["pos"]
+++          logger.debug("缓存命中 '%s' → (%d, %d) [TTL剩余: %.0fs]", kw, pos[0], pos[1], _CACHE_TTL - (now - entry["ts"]))
+++          return pos
+++        else:
+++          logger.debug("缓存过期 '%s'，重新 OCR", kw)
+++          del self._cached_pos[kw]
+++
+++    # 第二级：局部 OCR（只扫底部 1/3）
+++    if img is None:
+++      img = self.adb.screenshot()
+++    for kw in keywords:
+++      pos = self._find_button_pos(img, kw)
+++      if pos:
+++        return pos
+++
+++    return None
+++
+++  def _try_click_suggestion(self) -> bool:
+++    """
+++    扫描直播间底部的推荐弹幕气泡并随机点击一个。
+++    
+++    微信视频号直播间在弹幕区域上方会展示 2~4 个推荐弹幕气泡（如 "来了" "好看" "666"），
+++    点击后直接发送（不需要再手工输入+点发送按钮），行为非常像真人。
+++    
+++    实现方式：截图 → OCR 扫描底部 1/2 区域 → 寻找多个短文本候选 → 随机点击一个
+++    """
+++    try:
+++      img = self.adb.screenshot()
+++      if img is None:
+++        return False
+++      
+++      reader = self._ensure_ocr()
+++      arr = np.array(img)
+++      h, w = arr.shape[:2]
+++      
+++      # 推荐气泡一般出现在屏幕底部 1/2 区域、弹幕列表的下方
+++      crop_y = int(h * 0.5)
+++      cropped = arr[crop_y:, :, :]
+++      
+++      results = reader.readtext(cropped)
+++      
+++      # 寻找气泡候选：短文本（2~8字）、置信度较高、排除已知按钮文字
+++      excluded = {"聊一聊", "说点什么", "参与讨论", "写评论", "发送", "发表", "关注", "分享", "礼物"}
+++      candidates = []
+++      for (bbox, text, conf) in results:
+++        text_clean = text.strip()
+++        if conf < 0.5 or len(text_clean) < 1 or len(text_clean) > 8:
+++          continue
+++        if text_clean in excluded:
+++          continue
+++        # 计算文本中心坐标（换算回全屏坐标）
+++        xs = [p[0] for p in bbox]
+++        ys = [p[1] for p in bbox]
+++        cx = int((min(xs) + max(xs)) / 2)
+++        cy = int((min(ys) + max(ys)) / 2) + crop_y
+++        candidates.append((text_clean, cx, cy, conf))
+++      
+++      if not candidates:
+++        logger.debug("未找到推荐弹幕气泡")
+++        return False
+++      
+++      # 随机选一个气泡点击
+++      chosen = random.choice(candidates)
+++      text, cx, cy, conf = chosen
+++      logger.info("🫧 点击推荐弹幕气泡: '%s' → (%d, %d) [置信度: %.2f]", text, cx, cy, conf)
+++      self.adb.tap(cx, cy)
+++      
+++      # 记录到发送历史（供去重用）
+++      self._sent_history.append(text)
+++      
+++      # 等待发送动画
+++      time.sleep(1.0)
+++      return True
+++    except Exception as e:
+++      logger.debug("推荐气泡点击失败: %s", e)
+++      return False
+++
+++  def _do_send(self, reply_text: str) -> bool:
+++    """
+++    单次发送尝试 — 方案B：分流架构 + 三重 BACK 守护
+++
+++    真机路线：点击聊一聊 → BACK收键盘(第1道) → 粘贴 → 检测键盘再弹→BACK(第2道) → 发送 → 防御BACK(第3道)
+++    模拟器路线：点击聊一聊 → 等待 → 粘贴 → 发送（全程不按 BACK）
+++    """
+++    import subprocess as _sp
+++
+++    def _keyboard_shown() -> bool:
+++      """检测软键盘是否正在显示"""
+++      try:
+++        out = _sp.check_output(
+++          ['adb', '-s', self.adb.device, 'shell', 'dumpsys', 'input_method'],
+++          timeout=1.5
+++        ).decode()
+++        return "mInputShown=true" in out
+++      except Exception:
+++        return False
+++
+++    def _safe_back(reason: str):
+++      """仅在键盘确实弹出时才按 BACK"""
+++      if _keyboard_shown():
+++        logger.debug("🔽 %s → 检测到键盘弹出，执行 BACK 收起", reason)
+++        self.adb.press_back()
+++        time.sleep(0.8)
+++      else:
+++        logger.debug("🛡️ %s → 键盘未弹出，跳过 BACK 防止退出直播间", reason)
+++
+++    # 步骤 1: 截图保存基准
+++    img_before = self.adb.screenshot()
+++
+++    # 步骤 2: 点击「聊一聊」— 缓存/OCR 定位优先，失败降级到坐标
+++    chat_keywords = ["聊一聊", "说点什么", "参与讨论", "写评论"]
+++    chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
+++    if chat_pos:
+++      self.adb.tap(chat_pos[0], chat_pos[1])
+++    else:
+++      logger.warning("未找到「聊一聊」按钮，使用兜底坐标")
+++      cx, cy = map(int, self.config.CHAT_BTN_POS.split(','))
+++      self.adb.tap(cx, cy)
+++
+++    # ========== 根据设备类型分流 ==========
+++    if self.adb.is_physical_device:
+++      # ===== 真机路线 =====
+++      # 【第1道 BACK】等键盘完全弹出后收起，保留底部输入框
+++      time.sleep(1.5)
+++      _safe_back("第1道：点击聊一聊后收键盘")
+++
+++      # 二次确认：BACK 是否把输入框也关掉了
+++      img_after_back = self.adb.screenshot()
+++      if not _screen_changed(img_before, img_after_back):
+++        logger.warning("⚠️ press_back 后底部输入框消失，重新点击「聊一聊」")
+++        if chat_pos:
+++          self.adb.tap(chat_pos[0], chat_pos[1])
+++        else:
+++          cx, cy = map(int, self.config.CHAT_BTN_POS.split(','))
+++          self.adb.tap(cx, cy)
+++        time.sleep(1.5)
+++        _safe_back("第1道重试：重新点击后收键盘")
+++    else:
+++      # ===== 模拟器路线：直接等待，绝不按 BACK =====
+++      time.sleep(1.5)
+++
+++    # 步骤 3: 验证输入框是否在底部保留
+++    # 注意：模拟器（MuMu等）输入框弹出时底部像素变化幅度小，_screen_changed 容易误判"无变化"
+++    # 模拟器路线跳过此检查，直接进入粘贴步骤；真机路线仍然做严格验证
+++    if self.adb.is_physical_device:
+++      img_after_chat = self.adb.screenshot()
+++      if not _screen_changed(img_before, img_after_chat):
+++        logger.warning("⚠️ 点击「聊一聊」后界面无变化，输入框可能未弹出")
+++        return False
+++    else:
+++      logger.debug("模拟器路线：跳过聊一聊弹出检查，直接进入粘贴步骤")
+++
+++    # 步骤 4: 调用 UIA2 剪贴板粘贴文字
+++    if not self.adb.input_text(reply_text):
+++      logger.warning("⚠️ input_text 返回失败")
+++      return False
+++    time.sleep(0.8)
+++
+++    # 【第2道 BACK】粘贴后检测键盘是否又弹起（PASTE 事件容易唤醒键盘）
+++    if self.adb.is_physical_device:
+++      _safe_back("第2道：粘贴后检测键盘")
+++
+++    # 步骤 5: 点击「发送」按钮
+++    img_with_input = self.adb.screenshot()
+++    send_keywords = ["发送", "发表"]
+++    send_pos = self._find_button_cached_or_ocr(send_keywords, img_with_input)
+++    if send_pos:
+++      self.adb.tap(send_pos[0], send_pos[1])
+++    else:
+++      parts = self.config.SEND_BTN_POS.split(",")
+++      sx, sy = int(parts[0]), int(parts[1])
+++      logger.debug("OCR 未找到「发送」，降级到坐标 (%d,%d) 并加入缓存", sx, sy)
+++      self._cached_pos["发送"] = (sx, sy)
+++      self.adb.tap(sx, sy)
+++    time.sleep(1.0)
+++
+++    # 步骤 6: 验证发送是否成功
+++    time.sleep(0.5)
+++    img_after_send = self.adb.screenshot()
+++    if not _screen_changed(img_before, img_after_send):
+++      logger.warning("⚠️ 发送失败：界面对比无变化，消息未发出")
+++      return False
+++
+++    # 【第3道 BACK】发送后防御性收起残留键盘/输入框
+++    if self.adb.is_physical_device:
+++      _safe_back("第3道：发送后防御性收起")
+++
+++    return True
+++
+++  def send_reply(self, reply_text: str, sales_stage: str = "默认阶段") -> bool:
+++    """通过 ADB 在直播间发送弹幕（带验证 + 重试 + 并发锁 + 防封限流）"""
+++    if not reply_text:
+++      return False
+++
+++    # ===== 防封：每日消息上限检查 =====
+++    today = date.today()
+++    if self._daily_date != today:
+++      # 跨天重置计数
+++      self._daily_count = 0
+++      self._daily_date = today
+++    if self._daily_count >= self.DAILY_SEND_LIMIT:
+++      logger.warning("🛑 今日已发送 %d 条，达到每日上限 %d，停止发送",
+++                     self._daily_count, self.DAILY_SEND_LIMIT)
+++      return False
+++
+++    # ===== 防封：连续发送冷却递增 =====
+++    # 空闲超过 15 分钟，重置连续计数
+++    if time.time() - self._last_consecutive_reset > 900:
+++      self._consecutive_sends = 0
+++      self._last_consecutive_reset = time.time()
+++
+++    # 获取当前阶段的基准冷却时间，未配置则使用默认值
+++    base_cooldown = _STAGE_COOLDOWN_MAP.get(sales_stage, self.config.REPLY_COOLDOWN)
+++
+++    # 连续发送超过阈值后冷却翻倍（模拟真人不可能持续密集互动）
+++    if self._consecutive_sends >= self.CONSECUTIVE_THRESHOLD:
+++      base_cooldown *= 2
+++      logger.debug("防封：连续发送 %d 条，冷却翻倍至 %ds",
+++                   self._consecutive_sends, base_cooldown)
+++    
+++    # 策略1：注入 ±30% 的随机抖动延迟，使得发送节点拟人化（避免总是整10秒钟发）
+++    if self._strategy_switches.get('jitter_delay', True):
+++      jitter = base_cooldown * random.uniform(-0.3, 0.3)
+++    else:
+++      jitter = 0
+++    current_cooldown = base_cooldown + jitter
+++
+++    # 非阻塞地检查冷却，避免排队时无效占用别的发短信时间
+++    elapsed = time.time() - self._last_reply_time
+++    if elapsed < current_cooldown:
+++      logger.debug("冷却中，跳过（阶段 %s: %.1fs / %ss）", sales_stage, elapsed, current_cooldown)
+++      return False
+++
+++    # 加锁：同一时刻只允许一个线程进行 ADB 发送操作
+++    with self._send_lock:
+++      # 获取到锁后，可能已经过了段时间，还要再 check 一遍冷却时间（Double-check Locking 原理）
+++      elapsed = time.time() - self._last_reply_time
+++      if elapsed < current_cooldown:
+++        logger.debug("等待锁期间进入冷却，放弃发送（阶段 %s）", sales_stage)
+++        return False
+++
+++      # 策略2：沉默概率计算。只有满足冷却后，才抛硬币决定是否跳过本次发言
+++      if self._strategy_switches.get('silence_skip', True):
+++        skip_prob = _STAGE_SKIP_PROB.get(sales_stage, 0.2)
+++        if random.random() < skip_prob:
+++          logger.info("👻 真人行为模拟：本轮沉默跳过发弹幕 (跳过概率: %.0f%%)", skip_prob * 100)
+++          # 即使跳过了也得重置冷却，否则下次识别又会马上触发导致密集发，模拟"看了一会不带节奏"
+++          self._last_reply_time = time.time()
+++          return False
+++        
+++      # 策略3：强去重记忆拦截
+++      if self._strategy_switches.get('dedup_memory', True):
+++        if self._is_too_similar(reply_text):
+++          logger.warning("♻️ 拦截极度相似弹幕: %s", reply_text)
+++          # 不重置冷却，让下一次有效的话题尽早发出来
+++          return False
+++
+++      logger.info("发送弹幕: %s", reply_text)
+++      
+++      # 最多尝试 2 次（初次 + 1 次重试）
+++      for attempt in range(2):
+++        if attempt > 0:
+++          logger.info("重试发送（第 %d 次）...", attempt)
+++          # 模拟器没有软键盘，按 BACK 就是退出直播间，所以模拟器上绝对不按
+++          if self.adb.is_physical_device:
+++            try:
+++              import subprocess as _sp
+++              _ime = _sp.check_output(['adb', '-s', self.adb.device, 'shell', 'dumpsys', 'input_method'], timeout=1.5).decode()
+++              if "mInputShown=true" in _ime:
+++                self.adb.press_back()
+++              else:
+++                logger.warning("🛡️ 重试前拦截盲退：键盘未弹出，跳过 BACK")
+++            except Exception:
+++              pass
+++          time.sleep(0.8)
+++
+++        try:
+++          if self._do_send(reply_text):
+++            self._last_reply_time = time.time()
+++            # 发送成功计入历史记忆，供往后去重比对
+++            self._sent_history.append(reply_text)
+++            # 防封：更新计数器
+++            self._daily_count += 1
+++            self._consecutive_sends += 1
+++            self._last_consecutive_reset = time.time()
+++            logger.info("✅ 弹幕发送成功（已验证）[今日第 %d/%d 条]",
+++                        self._daily_count, self.DAILY_SEND_LIMIT)
+++            return True
+++        except Exception as e:
+++          logger.error("发送异常: %s", str(e)[:120])
+++
+++      # 所有尝试均失败
+++      logger.error("❌ 弹幕发送失败（已重试），放弃: %s", reply_text[:20])
+++      # 模拟器上绝对不按 BACK；真机上仅在键盘弹出时才按
+++      if self.adb.is_physical_device:
+++        try:
+++          import subprocess as _sp
+++          _ime = _sp.check_output(['adb', '-s', self.adb.device, 'shell', 'dumpsys', 'input_method'], timeout=1.5).decode()
+++          if "mInputShown=true" in _ime:
+++            self.adb.press_back()
+++        except Exception:
+++          pass
+++      return False
+++
+++
+++if __name__ == '__main__':
+++  # 使用 from_env() 确保加载 .env 配置
+++  app_cfg = AppConfig.from_env()
+++  resp = Responder(app_config=app_cfg)
+++  test_reply = resp.generate_reply(
+++    "TestUser", "怎么卖？",
+++    sales_stage="CALL_TO_ACTION", product_info="iPhone 15 Pro"
+++  )
+++  print(f"回复: {test_reply}")
+++  # result = resp.send_reply(test_reply, sales_stage="CALL_TO_ACTION")
+++  # print(f"发送结果: {result}")
+++
+
+commit 30aab4bc1df32f76f94c3721c892f2c55e0f7a9e
+Author: linzifeng200422-ui <linzifeng200422@gmail.com>
+Date:   Mon Mar 23 16:27:14 2026 +0800
+
+    自动同步: 2026-03-23 16:27:14
+
+diff --git "a/_temp_v2.1/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.1/core/responder.py" "b/_temp_v2.1/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.1/core/responder.py"
+new file mode 100644
+index 0000000..a3b3c31
+--- /dev/null
++++ "b/_temp_v2.1/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.1/core/responder.py"
+@@ -0,0 +1,759 @@
++"""
++responder.py — 基于 ADB + LLM 的微信视频号直播弹幕智能回复
++
++发送流程（多级降级 + 防漏验证）：
++  1. UIA2 节点扫描定位「聊一聊」→ OCR 截屏定位 → 硬配置坐标兜底
++  2. UIA2 剪贴板粘贴中文 → 检查返回值
++  3. UIA2 节点扫描定位「发送」→ OCR 截屏定位 → 硬配置坐标兜底
++  4. 像素差对比验证 → 暴击补偿重试 → 强制 back 破局
++  失败自动重试 1 次
++
++回复生成（三级降级）：
++  1. LLM 智能回复（含销售阶段 + 商品上下文 Prompt）
++  2. 关键词规则匹配引擎
++  3. 12 销售阶段兜底话术池随机抽取
++"""
++import os
++import random
++import time
++import threading
++import re
++from collections import deque
++from datetime import date
++
++import easyocr
++import numpy as np
++from openai import OpenAI
++
++from config.settings import AppConfig
++from core.adb_controller import ADBController
++from utils.logger import setup_logger
++
++logger = setup_logger(__name__)
++
++# 截图比较时取屏幕底部 1/5 区域，键盘弹出/消失会导致该区域大幅变化
++_BOTTOM_RATIO = 0.2
++# 像素变化阈值：底部区域平均像素差 > 此值 → 认为界面发生了变化
++_PIXEL_DIFF_THRESHOLD = 15
++
++# 针对 12 个销售阶段配置不同的弹幕冷却时间（秒）
++# key 与 SalesStage 枚举名对齐，作为「一个真实粉丝」的合理发言间隔，避免过快被判定为水军
++_STAGE_COOLDOWN_MAP = {
++    "HOOK_RETENTION": 30,       # 悬念留人（不怎么说话）
++    "ENGAGEMENT_TAGGING": 20,   # 互动打标签
++    "PAIN_POINT": 25,           # 痛点挖掘
++    "SOLUTION_ITCH": 20,        # 提供方案
++    "CORE_ENDORSEMENT": 20,     # 核心卖点
++    "VISUAL_PROOF": 20,         # 场景验货
++    "PRICE_ANCHOR": 15,         # 竞品对比
++    "PRICE_REVEAL": 15,         # 破底价
++    "BONUS_STACKING": 15,       # 赠品叠加
++    "URGENCY_SCARCITY": 10,     # 限时限量（开始活跃）
++    "CALL_TO_ACTION": 8,        # 逼单倒数（最活跃）
++    "RISK_REVERSAL": 12,        # 售后兜底
++}
++
++# 策略2：各阶段沉默概率（0~1），模拟真人偶尔走神不说话
++# 注意：概率不能太高，否则结合 ASR 间歇（阶段频繁重置到 HOOK）会导致完全不发言
++_STAGE_SKIP_PROB = {
++    "HOOK_RETENTION": 0.15,     # 15% 偶尔走神
++    "ENGAGEMENT_TAGGING": 0.1,
++    "PAIN_POINT": 0.1,
++    "SOLUTION_ITCH": 0.1,
++    "CORE_ENDORSEMENT": 0.1,
++    "VISUAL_PROOF": 0.1,
++    "PRICE_ANCHOR": 0.1,
++    "PRICE_REVEAL": 0.05,
++    "BONUS_STACKING": 0.05,
++    "URGENCY_SCARCITY": 0.05,   # 高潮期几乎不跳过
++    "CALL_TO_ACTION": 0.05,
++    "RISK_REVERSAL": 0.1,
++}
++
++# 12 个销售阶段的兜底话术池（在无网络/无大模型时随机抽取，每阶段20条起）
++# key 与 SalesStage 枚举名对齐
++_STAGE_FALLBACK_POOL = {
++    "HOOK_RETENTION": [
++        "哇今天讲什么好东西", "刚好刷到，看看", "这是啥品种呀", "这个看起来有点意思", "这颜值绝了",
++        "先观望一下", "刚进来，主播再说遍", "这东西实用吗", "感觉好高级的样子", "有点心动了",
++        "看着质感不错", "想看实物细节", "主播再展示一下呗", "这个是什么材质的啊", "好特别的设计"
++    ],
++    "ENGAGEMENT_TAGGING": [
++        "1", "扣1了", "想要想要", "点赞啦", "已分享",
++        "想要这个！", "关注主播啦", "怎么买呀", "求个福袋", "看看我看看我",
++        "想要", "来了来了", "1111", "点赞点赞", "互动一波"
++    ],
++    "PAIN_POINT": [
++        "太真实了，我之前买的就坏了", "确实有这个烦恼", "之前踩过坑，心累", "对对对，深有体会", "说中我痛点了",
++        "以前买的都不好用", "扎心了", "遇到过同样的问题", "确实不好挑", "这问题怎么破"
++    ],
++    "SOLUTION_ITCH": [
++        "这个设计绝绝子", "竟然还能这么用", "感觉能解决大问题", "这个功能好实用", "好神奇啊",
++        "长在我的审美上了", "这个可以有", "看着很省事", "懒人福音呀", "能近点看看吗"
++    ],
++    "CORE_ENDORSEMENT": [
++        "用料好扎实", "细节做得很到位", "这质感没得说", "不愧是大牌平替", "看着质量真不错",
++        "近看真的很精细", "这做工绝了", "我看得很清楚，挺好", "品质看着在线", "买过别家的没这个好"
++    ],
++    "VISUAL_PROOF": [
++        "这也太好看了吧", "送人倍有面子", "实物原来这么美", "看着就好诱人", "日常用太合适了",
++        "放办公室刚刚好", "这效果也太明显了", "这也太搭了吧", "好想马上拥有", "我感觉我能天天用"
++    ],
++    "PRICE_ANCHOR": [
++        "平时肯定不止这个价", "实体店看好贵", "这做工卖这个价算良心了", "省吃俭用也想买", "赚到了感觉",
++        "比我想象的便宜", "性价比确实高", "这牌子平时不怎么打折", "看着像几百块的", "这波不亏"
++    ],
++    "PRICE_REVEAL": [
++        "这价？真的假的", "太划算了吧", "这价格有点心动", "这波羊毛我要薅", "绝了这价",
++        "不敢相信", "我要买我要买", "这价格爱了爱了", "太香了吧", "这个价可以试错"
++    ],
++    "BONUS_STACKING": [
++        "还送这么多呀", "赠品看着好实在", "一套下来挺值的", "大方啊主播", "赠品我都想要",
++        "这也太丰盛了吧", "买一送N吗", "赠送的这些正好用得上", "感觉捡到宝了", "加量不加价"
++    ],
++    "URGENCY_SCARCITY": [
++        "怎么库存这么少", "啊？就剩这点了？", "我要去拍了", "纠结了一下差点没抢到", "还有吗还有吗",
++        "刷新就没库存了...", "吓得我赶紧下单", "这掉得也太快了吧", "还能加点库存吗", "太难抢了吧"
++    ],
++    "CALL_TO_ACTION": [
++        "买来试试看", "忍不住下了单", "已拍，期待收货", "买了买了", "直接拿下",
++        "给自己买个礼物", "先拍为敬", "已经买好啦", "下单成功", "给自己安排上了"
++    ],
++    "RISK_REVERSAL": [
++        "能退换那就放心了", "有运费险可以盲入", "售后有保障就行", "这服务可以的", "打消了我的顾虑",
++        "这下可以闭眼入了", "试错成本为0", "那我也来试试", "感觉挺靠谱", "买来试试先"
++    ],
++}
++
++
++def _screen_changed(img_before, img_after, region_ratio=_BOTTOM_RATIO) -> bool:
++  """
++  比较两张截图的底部区域，判断界面是否发生了明显变化
++
++  键盘弹出/消失、输入框出现/消失都会导致底部大面积像素变化
++  """
++  if img_before is None or img_after is None:
++    return False
++  try:
++    arr1 = np.array(img_before)
++    arr2 = np.array(img_after)
++    # 取底部区域
++    h = arr1.shape[0]
++    y_start = int(h * (1 - region_ratio))
++    crop1 = arr1[y_start:, :, :3].astype(float)
++    crop2 = arr2[y_start:, :, :3].astype(float)
++    # 尺寸不一致时跳过比较
++    if crop1.shape != crop2.shape:
++      return False
++    diff = np.mean(np.abs(crop1 - crop2))
++    logger.debug("底部区域像素差: %.1f (阈值 %d)", diff, _PIXEL_DIFF_THRESHOLD)
++    return diff > _PIXEL_DIFF_THRESHOLD
++  except Exception as e:
++    logger.debug("截图比较异常: %s", e)
++    return False
++
++
++class Responder:
++  """基于 ADB + LLM 的直播间智能弹幕回复"""
++
++  # 防封：每日最大发送条数（超限后自动停发，防止被标记为水军）
++  DAILY_SEND_LIMIT = 200
++  # 防封：连续发送多少条后触发冷却翻倍
++  CONSECUTIVE_THRESHOLD = 5
++
++  def __init__(self, app_config: AppConfig = None, adb=None, ocr_reader=None):
++    if app_config is None:
++        app_config = AppConfig.from_env()
++    self.config = app_config
++    self.persona = self.config.BOT_PERSONA
++    self._last_reply_time = 0.0
++    self.adb = adb
++    
++    # 策略开关：前端 UI 会注入配置到此字典，默认全部开启
++    self._strategy_switches = {
++        "cmd_echo": True,
++        "jitter_delay": True,
++        "silence_skip": True,
++        "dedup_memory": True,
++        "emotion_follow": True,
++        "typo_humanize": True,
++        "screen_aware": True,
++    }
++    
++    # 策略3：发送历史环形缓冲区，防止发送极度类似的话术
++    self._sent_history = deque(maxlen=10)
++
++    # 并发发送锁（防止多个线程同时调用 do_send 导致 ADB 抢占、像素差验证错乱）
++    self._send_lock = threading.Lock()
++
++    # OCR reader（优先使用外部传入的共享实例）
++    self._ocr = ocr_reader
++
++    # 坐标缓存：记住上次 OCR 成功定位到的按钮坐标，下次直接复用跳过 OCR
++    # 格式: {"聊一聊": (x, y), "发送": (x, y)}
++    self._cached_pos: dict[str, tuple[int, int]] = {}
++    # UIA2 盲区标记：微信直播间的 UI 树是空的，首次确认后直接跳过 UIA2 省 3-5s
++    self._uia2_blind = False
++
++    # LLM 客户端对象与当前缓存的 Key
++    self._client = None
++    self._cached_api_key = None
++
++    # ===== 防封：每日消息计数 =====
++    self._daily_count = 0
++    self._daily_date = date.today()
++
++    # ===== 防封：连续发送计数 + 冷却递增 =====
++    # 连续发 N 条后冷却翻倍，空闲 15 分钟后重置
++    self._consecutive_sends = 0
++    self._last_consecutive_reset = time.time()
++
++    # [关键优化] 提前在后台线程预热 EasyOCR（避免懒加载时 ~65s 阻塞导致 UIA2 session 超时失效）
++    # 外部传入了 ocr_reader 则直接复用，不重复加载
++    if self._ocr is None:
++      import threading as _threading
++      def _warmup():
++        logger.info("后台预热 EasyOCR 模型（避免首次发送时阻塞）...")
++        self._ocr = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++        logger.info("EasyOCR 预热完成，首次发送将零延迟加载")
++      _threading.Thread(target=_warmup, daemon=True, name="EasyOCR-Warmup").start()
++
++
++  def _get_llm_client(self):
++    """延迟并动态实例化 OpenAI 客户端，当 API Key 改变时自动重建"""
++    current_key = self.config.LLM_API_KEY
++    if not current_key or current_key == "your_api_key_here":
++      return None
++
++    if self._client is None or self._cached_api_key != current_key:
++      logger.info("动态初始化或重建 LLM 客户端: [%s]", self.config.LLM_MODEL)
++      self._client = OpenAI(api_key=current_key, base_url=self.config.LLM_API_BASE)
++      self._cached_api_key = current_key
++
++    return self._client
++
++  def generate_reply(self, username: str, message: str, sales_stage: str = "默认阶段", product_info: str = "当前主推品") -> str:
++    """
++    结合 LLM 人设生成智能回复
++    注：username 参数为兼容遗留接口保留，在新版真实消费者 prompt 中不再送入 LLM，仅用于日志
++    """
++    logger.info("收到 [%s]: %s (阶段: %s)", username, message, sales_stage)
++
++    # 策略7：指令跟随直通（正则拦截），取决于UI开关
++    if self._strategy_switches.get('cmd_echo', True):
++        cmd_match = re.search(r'[扣打加回回复留言][一二三四五六七八九十\d]', message)
++        if cmd_match:
++            digit = cmd_match.group()[-1]
++            digit = digit.translate(str.maketrans('一二三四五六七八九十', '1234567890'))
++            logger.info("⚡ 命中指令直通，直接回复: %s", digit)
++            return digit
++
++    # 1. LLM 智能回复
++    client = self._get_llm_client()
++    if client:
++      try:
++        # 构建真实消费者视角的 System Prompt（融入6大消费者弹幕行为类型）
++        # 策略4/5b 动态影响 Prompt
++        emotion_rule = (f"4. 情绪跟随：感知主播话语中的情绪（激动/平缓/搞笑），你的回复必须同步相应的情绪浓度。\n" 
++                        if self._strategy_switches.get('emotion_follow', True) else "")
++        screen_rule = (f"5. 屏幕感知限制：你是隔着手机屏幕看直播的，闻不到气味、摸不到质感、尝不到味道。\n"
++                       f"   所以不能说'好香啊''好滑''好甜'这种需要亲身体验的话。\n"
++                       f"   要用间接表达：'看着就好香的样子''感觉应该很甜吧''香不香呀想种一盆'。\n"
++                       if self._strategy_switches.get('screen_aware', True) else "")
++
++        context_prompt = (
++            f"{self.persona}\n\n"
++            f"【直播间当前状态】\n"
++            f"- 销售阶段: {sales_stage}\n"
++            f"- 商品信息: {product_info}\n"
++            f"【核心要求】\n"
++            f"1. 跟随指令：主播说'扣1''打1''想要的扣XX'时，直接回'1'或对应内容，不要多说。\n"
++            f"2. 贴合商品：从主播话里判断卖什么（水果/花卉/护肤品/服装等），回复要具体。\n"
++            f"   例：卖水果→'看着好甜的样子'；卖花→'好漂亮想养一盆'；卖衣服→'这颜色我喜欢'。\n"
++            f"3. 禁止场控话术：禁止说'冲''抢''手慢无''左下角''上车''拍了拍了'等煽动性用语。\n"
++            f"{emotion_rule}"
++            f"{screen_rule}"
++            f"6. 自然多样：随机使用以下消费者行为之一：\n"
++            f"   - 好奇提问（'这个能放多久呀''适合油皮吗'）\n"
++            f"   - 真实感受（'看着好诱人啊''这颜色也太美了'）\n"
++            f"   - 犹豫纠结（'想买又怕踩雷''买大的还是小的好'）\n"
++            f"   - 体验分享（'我之前买过类似的挺好用''上次买的还没吃完呢'）\n"
++            f"   - 关心细节（'能保存多久''会不会掉色''包不包邮'）\n"
++            f"   - 简短赞叹（'哇好香啊''这也太好看了吧'）\n"
++        )
++
++        response = client.chat.completions.create(
++          model=self.config.LLM_MODEL,
++          messages=[
++            {"role": "system", "content": context_prompt},
++            {"role": "user",
++             "content": f"主播刚才说：{message}\n你作为消费者自然回一句弹幕（15字内，贴合商品，像真人打字）："}
++          ],
++          max_tokens=30,
++          temperature=0.85
++        )
++        reply = response.choices[0].message.content.strip()
++        # 去掉可能的引号包裹
++        reply = reply.strip('"\'""\u2018\u2019')
++        logger.debug("LLM 回复(阶段: %s): %s", sales_stage, reply)
++        return self._humanize(reply)
++      except Exception as e:
++        logger.error("LLM 调用失败，降级到本地规则: %s", e)
++
++    # 2. 本地规则兜底
++    return self._humanize(self._rule_based_reply(message, sales_stage))
++
++  def _humanize(self, text: str) -> str:
++    """策略5：低概率对文本做微扰，添加语气词或去标点，模拟真人打字不规范习惯"""
++    if not self._strategy_switches.get('typo_humanize', True):
++        return text
++
++    # 85% 概率不做任何处理，避免画蛇添足
++    if random.random() > 0.15:
++        return text
++        
++    mutations = [
++        lambda t: t.rstrip('。！？~，'),           # 去标点
++        lambda t: t + random.choice(['啊','呀','哦','嘞','噢','哈']),  # 加语气词
++        lambda t: t[0] + t if len(t) > 2 and random.random() > 0.5 else t,  # 首字重复（如好好看）
++    ]
++    try:
++        return random.choice(mutations)(text)
++    except Exception:
++        return text
++
++  def _is_too_similar(self, new_reply: str) -> bool:
++    """策略3：Jaccard相似度查重，避免重复发言暴露机器人身份"""
++    if len(new_reply) <= 1: # 扣1 这种不算重复
++        return False
++        
++    s1 = set(new_reply)
++    for old in self._sent_history:
++        s2 = set(old)
++        similarity = len(s1 & s2) / max(len(s1 | s2), 1)
++        if similarity > 0.6:  # 字符级重合度超过 60% 判定为相似
++            return True
++    return False
++
++  @staticmethod
++  def _rule_based_reply(message: str, sales_stage: str = "默认阶段") -> str:
++    """锚定式规则引擎（LLM 降级兜底），多条随机避免重复暴露水军痕迹"""
++    # 1. 犹豫不决型 → 探究与纠结
++    hesitate = [
++      (["太贵", "贵了", "便宜", "价格", "性价比"], [
++          "有点小贵呀，再蹲蹲看", "这价格能再少点吗主播", "感觉有点贵，纠结", "性价比高吗大家觉得", "等个发车好价"
++      ]),
++      (["好用吗", "值不值", "值吗", "划算", "效果好不好"], [
++          "有谁收到用过的说说吗", "这个好用不？", "纠结没用过不知道行不行", "一直在观望，好不好呀", "有人踩过坑吗，求真实评价"
++      ]),
++      (["别人家", "别家", "其他家", "同款"], [
++          "我之前买过别家的不太行", "这家质量会更好吗", "对比了好几家看晕了", "买过别家的不行，想试试这个", "这家靠谱吗"
++      ]),
++    ]
++    # 2. 明确需求型 → 问细节
++    intent = [
++      (["怎么卖", "多少钱", "价格", "几号链接", "买哪个"], [
++          "主播这个怎么卖呀", "是几号链接？", "价格能再给力点不", "哪个颜色好看推荐下", "想要，在哪看链接"
++      ]),
++      (["发什么快递", "快递", "包邮", "几天能到"], [
++          "发什么快递呢", "几天能收到呀急用", "包不包邮啊", "能不能发顺丰", "急件，能发快点吗"
++      ]),
++      (["发货", "什么时候", "多久到", "安排发货"], [
++          "今天拍今天能发吗", "最快什么时候能发走", "能帮忙加急发货吗", "大概几天到呀", "拍了什么时候发"
++      ]),
++      (["有没有", "有XX", "有黑色", "有白色", "尺码", "适合"], [
++          "还有其他颜色吗", "偏胖能穿吗主播", "尺码准不准？", "有适合我的码吗", "平时穿M这个拍多大"
++      ]),
++      (["怎么买", "怎么下单", "在哪买", "链接在哪", "购物车"], [
++          "没看到链接呀", "怎么拍啊", "是拍一发多少", "是这个链接吗", "在哪里看"
++      ]),
++    ]
++    # 3. 凑热闹型 → 真实感受
++    vibe = [
++      (["好看", "好不好", "怎么样", "漂亮", "绝绝子"], [
++          "我也觉得好看", "这颜值绝了呀", "审美到位", "看着是挺不错的", "心动了怎么办"
++      ]),
++      (["厉害", "666", "牛", "nb", "顶"], [
++          "主播好厉害", "哈哈哈太强了", "学到了学到了", "这个设计很巧啊", "今天长见识了"
++      ]),
++      (["哈哈", "笑死", "可爱", "有意思"], [
++          "哈哈哈有意思", "笑发财了我", "主播太搞笑了", "氛围真好", "很有意思"
++      ]),
++    ]
++    # 4. 质量/正品 → 谨慎跟风
++    trust = [
++      (["质量", "正品", "假的", "靠谱吗", "保真"], [
++          "质量真有这么神吗", "有售后吗质量不好包退不", "靠不靠谱呀有点虚", "质量过关的话想入", "怕踩雷先看看大家怎么说"
++      ]),
++    ]
++
++    for group in [hesitate, intent, vibe, trust]:
++      for keywords, replies in group:
++        if any(kw in message for kw in keywords):
++          reply = random.choice(replies)
++          logger.debug("规则匹配 [%s]: %s", keywords[0], reply)
++          return reply
++
++    # 如果没匹配上特定问题，且处于 12 阶段之一，则随机抽取一条阶段神回复兜底
++    if sales_stage in _STAGE_FALLBACK_POOL:
++      reply = random.choice(_STAGE_FALLBACK_POOL[sales_stage])
++      logger.debug("阶段兜底匹配 [%s]: %s", sales_stage, reply)
++      return reply
++
++    # 没匹配且不在 12 阶段中，不回防暴露
++    return ""
++
++  def _ensure_ocr(self):
++    """惰性初始化 OCR reader（首次调用时才加载模型）"""
++    if self._ocr is None:
++      logger.info("初始化 EasyOCR（仅首次）...")
++      self._ocr = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++    return self._ocr
++
++  def _find_button_pos(self, img, keyword: str) -> tuple | None:
++    """
++    用 OCR 在截图上定位按钮文字的中心坐标
++    
++    优化策略：只裁剪屏幕底部 1/3 区域进行 OCR 推理
++    按钮（聊一聊/发送）永远在屏幕下半部分，裁剪后推理面积减少 ~66%，速度提升 2-3 倍
++    返回的坐标已换算回全屏绝对坐标
++    """
++    if img is None:
++      return None
++    try:
++      reader = self._ensure_ocr()
++      arr = np.array(img)
++      h = arr.shape[0]
++      # 只取底部 1/2 进行 OCR，适配不同屏占比的实机
++      crop_y = int(h * 0.5)
++      cropped = arr[crop_y:, :, :]
++      
++      results = reader.readtext(cropped)
++      for (bbox, text, conf) in results:
++        if conf < 0.3:
++          continue
++        if keyword in text.strip():
++          xs = [p[0] for p in bbox]
++          ys = [p[1] for p in bbox]
++          cx = int((min(xs) + max(xs)) / 2)
++          cy = int((min(ys) + max(ys)) / 2) + crop_y
++          logger.debug("OCR 定位 '%s' → (%d, %d) [裁剪区域]", keyword, cx, cy)
++          # 缓存成功坐标，下次直接复用
++          self._cached_pos[keyword] = (cx, cy)
++          return (cx, cy)
++    except Exception as e:
++      logger.debug("OCR 定位 '%s' 失败: %s", keyword, e)
++    return None
++
++  def _find_button_cached_or_ocr(self, keywords: list, img=None) -> tuple | None:
++    """
++    三级加速定位：缓存坐标 → 局部 OCR → None
++    绝大多数时候直接命中缓存（0ms），只有首次或分辨率变化时才跑 OCR
++    """
++    # 第一级：缓存命中（瞬间返回）
++    for kw in keywords:
++      if kw in self._cached_pos:
++        pos = self._cached_pos[kw]
++        logger.debug("缓存命中 '%s' → (%d, %d)", kw, pos[0], pos[1])
++        return pos
++        
++    # 第二级：局部 OCR（只扫底部 1/3）
++    if img is None:
++      img = self.adb.screenshot()
++    for kw in keywords:
++      pos = self._find_button_pos(img, kw)
++      if pos:
++        return pos
++        
++    return None
++
++  def _try_click_suggestion(self) -> bool:
++    """
++    扫描直播间底部的推荐弹幕气泡并随机点击一个。
++    
++    微信视频号直播间在弹幕区域上方会展示 2~4 个推荐弹幕气泡（如 "来了" "好看" "666"），
++    点击后直接发送（不需要再手工输入+点发送按钮），行为非常像真人。
++    
++    实现方式：截图 → OCR 扫描底部 1/2 区域 → 寻找多个短文本候选 → 随机点击一个
++    """
++    try:
++      img = self.adb.screenshot()
++      if img is None:
++        return False
++      
++      reader = self._ensure_ocr()
++      arr = np.array(img)
++      h, w = arr.shape[:2]
++      
++      # 推荐气泡一般出现在屏幕底部 1/2 区域、弹幕列表的下方
++      crop_y = int(h * 0.5)
++      cropped = arr[crop_y:, :, :]
++      
++      results = reader.readtext(cropped)
++      
++      # 寻找气泡候选：短文本（2~8字）、置信度较高、排除已知按钮文字
++      excluded = {"聊一聊", "说点什么", "参与讨论", "写评论", "发送", "发表", "关注", "分享", "礼物"}
++      candidates = []
++      for (bbox, text, conf) in results:
++        text_clean = text.strip()
++        if conf < 0.5 or len(text_clean) < 1 or len(text_clean) > 8:
++          continue
++        if text_clean in excluded:
++          continue
++        # 计算文本中心坐标（换算回全屏坐标）
++        xs = [p[0] for p in bbox]
++        ys = [p[1] for p in bbox]
++        cx = int((min(xs) + max(xs)) / 2)
++        cy = int((min(ys) + max(ys)) / 2) + crop_y
++        candidates.append((text_clean, cx, cy, conf))
++      
++      if not candidates:
++        logger.debug("未找到推荐弹幕气泡")
++        return False
++      
++      # 随机选一个气泡点击
++      chosen = random.choice(candidates)
++      text, cx, cy, conf = chosen
++      logger.info("🫧 点击推荐弹幕气泡: '%s' → (%d, %d) [置信度: %.2f]", text, cx, cy, conf)
++      self.adb.tap(cx, cy)
++      
++      # 记录到发送历史（供去重用）
++      self._sent_history.append(text)
++      
++      # 等待发送动画
++      time.sleep(1.0)
++      return True
++    except Exception as e:
++      logger.debug("推荐气泡点击失败: %s", e)
++      return False
++
++  def _do_send(self, reply_text: str) -> bool:
++    """
++    单次发送尝试，带三重 BACK 守护与设备分流
++    """
++    import subprocess as _sp
++
++    def _keyboard_shown() -> bool:
++      try:
++        out = _sp.check_output(
++          ['adb', '-s', self.adb.device, 'shell', 'dumpsys', 'input_method'],
++          timeout=1.5
++        ).decode()
++        return "mInputShown=true" in out
++      except Exception:
++        return False
++
++    def _safe_back(reason: str):
++      if _keyboard_shown():
++        logger.debug("🔽 %s → 检测到键盘弹出，执行 BACK 收起", reason)
++        self.adb.press_back()
++        time.sleep(0.8)
++      else:
++        logger.debug("🛡️ %s → 键盘未弹出，跳过 BACK 防止退出直播间", reason)
++
++    # 步骤 1: 截图保存基准
++    img_before = self.adb.screenshot()
++
++    # 步骤 2: 点击「聊一聊」— 缓存/OCR 定位优先，失败降级到坐标
++    chat_keywords = ["聊一聊", "说点什么", "参与讨论", "写评论"]
++    chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
++    if chat_pos:
++      self.adb.tap(chat_pos[0], chat_pos[1])
++    else:
++      logger.warning("未找到「聊一聊」按钮，使用兜底坐标")
++      cx, cy = map(int, self.config.CHAT_BTN_POS.split(','))
++      self.adb.tap(cx, cy)
++
++    # ========== 根据设备类型分流 ==========
++    if self.adb.is_physical_device:
++      # ===== 真机路线 =====
++      # 【第1道 BACK】等键盘完全弹出后收起，保留底部输入框
++      time.sleep(1.5)
++      _safe_back("第1道：点击聊一聊后收键盘")
++
++      # 二次确认：BACK 是否把输入框也关掉了
++      img_after_back = self.adb.screenshot()
++      if not _screen_changed(img_before, img_after_back):
++        logger.warning("⚠️ press_back 后底部输入框消失，重新点击「聊一聊」")
++        if chat_pos:
++          self.adb.tap(chat_pos[0], chat_pos[1])
++        else:
++          cx, cy = map(int, self.config.CHAT_BTN_POS.split(','))
++          self.adb.tap(cx, cy)
++        time.sleep(1.5)
++        _safe_back("第1道重试：重新点击后收键盘")
++    else:
++      # ===== 模拟器路线：直接等待，绝不按 BACK =====
++      time.sleep(1.5)
++
++    # 步骤 3: 验证输入框是否在底部保留
++    img_after_chat = self.adb.screenshot()
++    if not _screen_changed(img_before, img_after_chat):
++      logger.warning("⚠️ 点击「聊一聊」后界面无变化，输入框可能未弹出")
++      return False
++
++    # 步骤 4: 调用 UIA2 剪贴板粘贴文字
++    if not self.adb.input_text(reply_text):
++      logger.warning("⚠️ input_text 返回失败")
++      return False
++    time.sleep(0.8)
++
++    # 【第2道 BACK】粘贴后检测键盘是否又弹起
++    if self.adb.is_physical_device:
++      _safe_back("第2道：粘贴后检测键盘")
++
++    # 步骤 5: 点击「发送」按钮
++    img_with_input = self.adb.screenshot()
++    send_keywords = ["发送", "发表"]
++    send_pos = self._find_button_cached_or_ocr(send_keywords, img_with_input)
++    if send_pos:
++      self.adb.tap(send_pos[0], send_pos[1])
++    else:
++      parts = self.config.SEND_BTN_POS.split(",")
++      sx, sy = int(parts[0]), int(parts[1])
++      logger.debug("OCR 未找到「发送」，降级到坐标 (%d,%d) 并加入缓存", sx, sy)
++      self._cached_pos["发送"] = (sx, sy)
++      self.adb.tap(sx, sy)
++    time.sleep(1.0)
++
++    # 步骤 6: 验证发送是否成功
++    time.sleep(0.5)
++    img_after_send = self.adb.screenshot()
++    if not _screen_changed(img_before, img_after_send):
++      logger.warning("⚠️ 发送失败：界面对比无变化，消息未发出")
++      return False
++
++    # 【第3道 BACK】发送后防御性收起残留键盘/输入框
++    if self.adb.is_physical_device:
++      _safe_back("第3道：发送后防御性收起")
++
++    return True
++
++  def send_reply(self, reply_text: str, sales_stage: str = "默认阶段") -> bool:
++    """通过 ADB 在直播间发送弹幕（带验证 + 重试 + 并发锁 + 防封限流）"""
++    if not reply_text:
++      return False
++
++    # ===== 防封：每日消息上限检查 =====
++    today = date.today()
++    if self._daily_date != today:
++      # 跨天重置计数
++      self._daily_count = 0
++      self._daily_date = today
++    if self._daily_count >= self.DAILY_SEND_LIMIT:
++      logger.warning("🛑 今日已发送 %d 条，达到每日上限 %d，停止发送",
++                     self._daily_count, self.DAILY_SEND_LIMIT)
++      return False
++
++    # ===== 防封：连续发送冷却递增 =====
++    # 空闲超过 15 分钟，重置连续计数
++    if time.time() - self._last_consecutive_reset > 900:
++      self._consecutive_sends = 0
++      self._last_consecutive_reset = time.time()
++
++    # 获取当前阶段的基准冷却时间，未配置则使用默认值
++    base_cooldown = _STAGE_COOLDOWN_MAP.get(sales_stage, self.config.REPLY_COOLDOWN)
++
++    # 连续发送超过阈值后冷却翻倍（模拟真人不可能持续密集互动）
++    if self._consecutive_sends >= self.CONSECUTIVE_THRESHOLD:
++      base_cooldown *= 2
++      logger.debug("防封：连续发送 %d 条，冷却翻倍至 %ds",
++                   self._consecutive_sends, base_cooldown)
++    
++    # 策略1：注入 ±30% 的随机抖动延迟，使得发送节点拟人化（避免总是整10秒钟发）
++    if self._strategy_switches.get('jitter_delay', True):
++      jitter = base_cooldown * random.uniform(-0.3, 0.3)
++    else:
++      jitter = 0
++    current_cooldown = base_cooldown + jitter
++
++    # 非阻塞地检查冷却，避免排队时无效占用别的发短信时间
++    elapsed = time.time() - self._last_reply_time
++    if elapsed < current_cooldown:
++      logger.debug("冷却中，跳过（阶段 %s: %.1fs / %ss）", sales_stage, elapsed, current_cooldown)
++      return False
++
++    # 加锁：同一时刻只允许一个线程进行 ADB 发送操作
++    with self._send_lock:
++      # 获取到锁后，可能已经过了段时间，还要再 check 一遍冷却时间（Double-check Locking 原理）
++      elapsed = time.time() - self._last_reply_time
++      if elapsed < current_cooldown:
++        logger.debug("等待锁期间进入冷却，放弃发送（阶段 %s）", sales_stage)
++        return False
++
++      # 策略2：沉默概率计算。只有满足冷却后，才抛硬币决定是否跳过本次发言
++      if self._strategy_switches.get('silence_skip', True):
++        skip_prob = _STAGE_SKIP_PROB.get(sales_stage, 0.2)
++        if random.random() < skip_prob:
++          logger.info("👻 真人行为模拟：本轮沉默跳过发弹幕 (跳过概率: %.0f%%)", skip_prob * 100)
++          # 即使跳过了也得重置冷却，否则下次识别又会马上触发导致密集发，模拟"看了一会不带节奏"
++          self._last_reply_time = time.time()
++          return False
++        
++      # 策略3：强去重记忆拦截
++      if self._strategy_switches.get('dedup_memory', True):
++        if self._is_too_similar(reply_text):
++          logger.warning("♻️ 拦截极度相似弹幕: %s", reply_text)
++          # 不重置冷却，让下一次有效的话题尽早发出来
++          return False
++
++      logger.info("发送弹幕: %s", reply_text)
++      
++      # 最多尝试 2 次（初次 + 1 次重试）
++      for attempt in range(2):
++        if attempt > 0:
++          logger.info("重试发送（第 %d 次）...", attempt)
++          # 模拟器没有软键盘，按 BACK 就是退出直播间，所以模拟器上绝对不按
++          if self.adb.is_physical_device:
++            try:
++              import subprocess as _sp
++              _ime = _sp.check_output(['adb', '-s', self.adb.device, 'shell', 'dumpsys', 'input_method'], timeout=1.5).decode()
++              if "mInputShown=true" in _ime:
++                self.adb.press_back()
++              else:
++                logger.warning("🛡️ 重试前拦截盲退：键盘未弹出，跳过 BACK")
++            except Exception:
++              pass
++          time.sleep(0.8)
++
++        try:
++          if self._do_send(reply_text):
++            self._last_reply_time = time.time()
++            # 发送成功计入历史记忆，供往后去重比对
++            self._sent_history.append(reply_text)
++            # 防封：更新计数器
++            self._daily_count += 1
++            self._consecutive_sends += 1
++            self._last_consecutive_reset = time.time()
++            logger.info("✅ 弹幕发送成功（已验证）[今日第 %d/%d 条]",
++                        self._daily_count, self.DAILY_SEND_LIMIT)
++            return True
++        except Exception as e:
++          logger.error("发送异常: %s", str(e)[:120])
++
++      # 所有尝试均失败
++      logger.error("❌ 弹幕发送失败（已重试），放弃: %s", reply_text[:20])
++      # 模拟器上绝对不按 BACK；真机上仅在键盘弹出时才按
++      if self.adb.is_physical_device:
++        try:
++          import subprocess as _sp
++          _ime = _sp.check_output(['adb', '-s', self.adb.device, 'shell', 'dumpsys', 'input_method'], timeout=1.5).decode()
++          if "mInputShown=true" in _ime:
++            self.adb.press_back()
++        except Exception:
++          pass
++      return False
++
++
++if __name__ == '__main__':
++  # 使用 from_env() 确保加载 .env 配置
++  app_cfg = AppConfig.from_env()
++  resp = Responder(app_config=app_cfg)
++  test_reply = resp.generate_reply(
++    "TestUser", "怎么卖？",
++    sales_stage="CALL_TO_ACTION", product_info="iPhone 15 Pro"
++  )
++  print(f"回复: {test_reply}")
++  # result = resp.send_reply(test_reply, sales_stage="CALL_TO_ACTION")
++  # print(f"发送结果: {result}")
++
+diff --git "a/_temp_v2.1/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.1/main.py" "b/_temp_v2.1/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.1/main.py"
+new file mode 100644
+index 0000000..65d555d
+--- /dev/null
++++ "b/_temp_v2.1/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.1/main.py"
+@@ -0,0 +1,204 @@
++"""
++main.py — 全链路多线程守护核心 (Phase 6)
++"""
++import sys
++import time
++import queue
++import threading
++import gc
++import easyocr
++
++from utils.logger import setup_logger
++from config.settings import AppConfig
++from core.adb_controller import ADBController
++from core.listener import DanmuListener
++from core.responder import Responder
++from core.audio_listener import AudioListener
++from core.sales_strategy import SalesStrategy, run_strategy_mock
++
++logger = setup_logger(__name__)
++
++
++def generate_reply_thread(danmu_queue, reply_task_queue, responder, sales_strategy):
++    """独立的弹幕回复生成线程，通过结合当时的话术阶段"""
++    logger.info("回复生成线程启动...")
++    while True:
++        try:
++            # 阻塞获取弹幕
++            username, message = danmu_queue.get(timeout=2.0)
++            
++            # 实时获取当前销售阶段
++            current_stage = sales_strategy.get_current_stage()
++            
++            # 从配置读取商品信息，供 LLM 生成针对性话术
++            product_info = responder.config.PRODUCT_INFO
++            reply_text = responder.generate_reply(
++                username, 
++                message, 
++                sales_stage=current_stage, 
++                product_info=product_info
++            )
++            
++            if reply_text:
++                reply_task_queue.put((reply_text, current_stage))
++                
++        except queue.Empty:
++            continue
++        except Exception as e:
++            logger.error("回复生成异常: %s", e)
++
++
++def adb_sender_thread(reply_task_queue, responder):
++    """独立的 ADB 发送线程"""
++    logger.info("ADB 发送执行线程启动...")
++    while True:
++        try:
++            task = reply_task_queue.get(timeout=2.0)
++            if isinstance(task, tuple):
++                reply_text, current_stage = task
++            else:
++                reply_text, current_stage = task, "默认阶段"
++                
++            logger.debug("准备发送弹幕: %s (阶段: %s)", reply_text, current_stage)
++            success = responder.send_reply(reply_text, sales_stage=current_stage)
++            if not success:
++                logger.warning("发送失败: %s", reply_text)
++        except queue.Empty:
++            continue
++        except Exception as e:
++            logger.error("ADB 发送异常: %s", e)
++
++
++def main():
++    logger.info("启动视频号直播间场控机器人 v2.0 (全链路高可用守护版)...")
++
++    # 0. 初始化全局配置并在内存中传递 (Dependency Injection)
++    app_config = AppConfig.from_env()
++
++    # 1. 初始化所有共享组件 (单例)
++    try:
++        adb = ADBController(config=app_config)
++    except Exception as e:
++        logger.error("ADB 初始化失败，可能模拟器未开启: %s", e)
++        sys.exit(1)
++
++    logger.info("初始化 EasyOCR 模型...")
++    ocr_reader = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++    logger.info("EasyOCR 初始化完成")
++
++    responder = Responder(app_config=app_config, adb=adb, ocr_reader=ocr_reader)
++    danmu_listener = DanmuListener(app_config=app_config, adb=adb, ocr_reader=ocr_reader)
++    audio_listener = AudioListener(device_serial=adb.device, asr_engine=app_config.ASR_ENGINE, app_config=app_config)
++    sales_strategy = SalesStrategy(silence_timeout=60)
++
++    # 2. 建立队列管道
++    asr_text_queue = queue.Queue(maxsize=100)
++    danmu_queue = queue.Queue(maxsize=1000)
++    reply_task_queue = queue.Queue(maxsize=100)
++
++    # 3. 构造并启动所有线程
++    threads = {}
++
++    # Thread 1: 录音监听 (start_listening 启动内部线程后立即返回，需要保持外层线程存活)
++    def run_audio_listener():
++        audio_listener.start_listening(callback=lambda text: asr_text_queue.put(text))
++        # 阻塞等待直到 is_running 变为 False，防止 Watchdog 误判线程崩溃
++        while audio_listener.is_running:
++            time.sleep(1)
++    t_audio = threading.Thread(target=run_audio_listener, daemon=True, name="Thread-Audio")
++    t_audio.start()
++    threads["Audio"] = (t_audio, run_audio_listener)
++
++    # Thread 2: 销售阶段策略判定
++    def run_strategy():
++        run_strategy_mock(sales_strategy, asr_text_queue)
++    t_strategy = threading.Thread(target=run_strategy, daemon=True, name="Thread-Strategy")
++    t_strategy.start()
++    threads["Strategy"] = (t_strategy, run_strategy)
++    
++    # Thread 3: 弹幕监听器 (堵塞型)
++    def run_danmu_listener():
++        danmu_listener.start_listening(callback=lambda u, m: danmu_queue.put((u, m)))
++    t_danmu = threading.Thread(target=run_danmu_listener, daemon=True, name="Thread-Danmu")
++    t_danmu.start()
++    threads["Danmu"] = (t_danmu, run_danmu_listener)
++
++    # Thread 4: 回复生成
++    def run_generate():
++        generate_reply_thread(danmu_queue, reply_task_queue, responder, sales_strategy)
++    t_generate = threading.Thread(target=run_generate, daemon=True, name="Thread-Generate")
++    t_generate.start()
++    threads["Generate"] = (t_generate, run_generate)
++
++    # Thread 5: ADB 点击与发送
++    def run_sender():
++        adb_sender_thread(reply_task_queue, responder)
++    t_adb_sender = threading.Thread(target=run_sender, daemon=True, name="Thread-Sender")
++    t_adb_sender.start()
++    threads["Sender"] = (t_adb_sender, run_sender)
++
++    logger.info("五大核心异步线程已全部就绪启动！✅")
++
++    # 4. Watchdog 高可用守护循环
++    consecutive_adb_failures = 0
++    gc_counter = 0  # GC 计数器：每 30 轮（5 分钟）执行一次
++    try:
++        while True:
++            time.sleep(10)
++            gc_counter += 1
++            
++            # A. 监控内存爆炸防崩溃 (由于长时间开播 OCR 和 LLM 可能导致的泄露)
++            if danmu_listener._seen_texts is not None and len(danmu_listener._seen_texts) > 500:
++                logger.info("Watchdog: 清理弹幕去重缓存防止 OOM")
++                while len(danmu_listener._seen_texts) > 100:
++                    try:
++                        danmu_listener._seen_texts.popitem(last=False)
++                    except KeyError:
++                        break
++            
++            # 每 5 分钟执行一次垃圾回收（而非每 10 秒）
++            if gc_counter >= 30:
++                gc.collect()
++                gc_counter = 0
++
++            # B. 监控线程是否存活，如果崩溃尝试重启 (以核心产生侧为主)
++            for t_name, (th, func) in threads.items():
++                if not th.is_alive():
++                    logger.warning("Watchdog: 检测到核心抓取线程 %s 挂掉，准备重启...", t_name)
++                    new_th = threading.Thread(target=func, daemon=True, name=f"Thread-{t_name}-Restart")
++                    new_th.start()
++                    threads[t_name] = (new_th, func)
++
++            # C. 监控 ADB 离线自动断线重连
++            if not adb.is_alive():
++                logger.error("Watchdog: 检测到 ADB 离线！准备触发断线重连！(%d/5次重试)", consecutive_adb_failures + 1)
++                consecutive_adb_failures += 1
++                try:
++                    # 尝试强制重启 ADB 服务
++                    import subprocess
++                    subprocess.run(["adb", "kill-server"], timeout=5)
++                    subprocess.run(["adb", "start-server"], timeout=10)
++                    subprocess.run(["adb", "connect", adb.device], timeout=10)
++                    
++                    if adb.is_alive():
++                        logger.info("Watchdog: ADB 重连恢复成功 ✅")
++                        consecutive_adb_failures = 0
++                        # 重连后清理 UIA2 session 以便能够恢复粘贴
++                        adb._kill_uia2_server()
++                except Exception as e:
++                    logger.error("Watchdog: ADB 断线自动恢复失败: %s", e)
++                
++                if consecutive_adb_failures > 5:
++                    logger.critical("ADB 连续重连失败 5 次！请人工介入检查手机或模拟器！")
++            else:
++                consecutive_adb_failures = 0
++
++    except KeyboardInterrupt:
++        logger.info("收到中止信号，正在关闭系统中...")
++        audio_listener.stop_listening()
++        danmu_listener.stop_listening()
++        time.sleep(1)
++        logger.info("系统安全退出")
++
++if __name__ == '__main__':
++    main()
+diff --git "a/_temp_v2.1/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.1/web/app.py" "b/_temp_v2.1/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.1/web/app.py"
+new file mode 100644
+index 0000000..a2bcc63
+--- /dev/null
++++ "b/_temp_v2.1/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.1/web/app.py"
+@@ -0,0 +1,706 @@
++"""
++web/app.py — Flask Web GUI 控制面板 v2.0
++
++提供：
++- 设备自动检测（ADB / 系统 / 音频）
++- 直播间配置（人设 / 商品 / 冷却）
++- 7 个拟人化策略开关
++- 实时日志 WebSocket 推送
++- 一键启停
++"""
++import base64
++import io
++import json
++import logging
++import os
++import platform
++import sys
++import threading
++import time
++import webbrowser
++from collections import deque
++
++from flask import Flask, render_template, request, jsonify
++from flask_socketio import SocketIO
++
++# 确保可以 import 项目模块
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from config.settings import AppConfig
++from core.adb_controller import ADBController
++from core.responder import Responder, _STAGE_COOLDOWN_MAP, _STAGE_SKIP_PROB
++from core.audio_listener import AudioListener
++from core.sales_strategy import SalesStrategy
++
++if getattr(sys, 'frozen', False):
++    # PyInstaller EXE 环境
++    template_folder = os.path.join(sys._MEIPASS, 'web', 'templates')
++    static_folder = os.path.join(sys._MEIPASS, 'web', 'static')
++    app = Flask(__name__, template_folder=template_folder, static_folder=static_folder)
++else:
++    # 源码运行环境
++    app = Flask(__name__)
++
++app.config['SECRET_KEY'] = 'wxchannel-bot-secret'
++socketio = SocketIO(app, cors_allowed_origins="*")
++
++# ==================== 全局状态 ====================
++_app_config = AppConfig.from_env()
++_bot_thread = None
++_bot_running = False
++_bot_start_time = 0  # 启动时间戳，计算运行时长
++_adb = None
++_responder = None
++_audio_listener = None
++_scrcpy_proc = None  # scrcpy 音频转发进程（真机场景）
++_sales_strategy = None
++
++# 断线自动重连全局状态（仅真机有效）
++_waiting_for_reconnect = False
++_bot_start_kwargs = {}
++_reconnect_target_device = ""
++
++# 策略开关：读取环境变量中的配置（若有），提供给前端，用户可以 toggle
++_strategy_switches = {
++  "cmd_echo": os.getenv("ST_CMD_ECHO", "true").lower() == "true",
++  "jitter_delay": os.getenv("ST_JITTER_DELAY", "true").lower() == "true",
++  "silence_skip": os.getenv("ST_SILENCE_SKIP", "true").lower() == "true",
++  "dedup_memory": os.getenv("ST_DEDUP_MEMORY", "true").lower() == "true",
++  "emotion_follow": os.getenv("ST_EMOTION_FOLLOW", "true").lower() == "true",
++  "typo_humanize": os.getenv("ST_TYPO_HUMANIZE", "true").lower() == "true",
++  "screen_aware": os.getenv("ST_SCREEN_AWARE", "true").lower() == "true",
++}
++
++# 上下文记忆缓冲区（策略6，与 test_5 中一致）
++_recent_sentences = deque(maxlen=5)
++
++
++# ==================== WebSocket 日志 Handler ====================
++
++class SocketIOLogHandler(logging.Handler):
++  """将日志推送到前端 WebSocket，并根据内容附加类型标签"""
++  def emit(self, record):
++    try:
++      msg = self.format(record)
++      # 自动标记日志类型供前端着色
++      log_type = "info"
++      if "发送弹幕" in msg or "弹幕发送成功" in msg:
++        log_type = "send"
++      elif "沉默跳过" in msg:
++        log_type = "silence"
++      elif "拦截极度相似" in msg:
++        log_type = "dedup"
++      elif "命中指令直通" in msg:
++        log_type = "cmd"
++      elif "失败" in msg or "ERROR" in record.levelname:
++        log_type = "error"
++      elif "收到" in msg and "主播" in msg:
++        log_type = "asr"
++
++      socketio.emit('log', {
++        'time': time.strftime('%H:%M:%S'),
++        'level': record.levelname,
++        'type': log_type,
++        'msg': msg
++      })
++    except Exception:
++      pass
++
++
++# 给所有 core.* logger 挂上 SocketIO handler + 确保 StreamHandler（终端输出）和 INFO 级别
++_ws_handler = SocketIOLogHandler()
++_ws_handler.setFormatter(logging.Formatter('%(message)s'))
++_log_fmt = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
++for name in ['core.adb_controller', 'core.responder', 'core.audio_listener',
++             'core.sales_strategy', '__main__']:
++  _logger = logging.getLogger(name)
++  _logger.addHandler(_ws_handler)
++  # 确保有 StreamHandler（终端/文件输出），避免日志只推 WebSocket 而终端看不到
++  if not any(isinstance(h, logging.StreamHandler) and not isinstance(h, SocketIOLogHandler) for h in _logger.handlers):
++    _sh = logging.StreamHandler()
++    _sh.setFormatter(_log_fmt)
++    _logger.addHandler(_sh)
++  _logger.setLevel(logging.INFO)
++
++
++# ==================== 心跳 + ADB 存活检测线程 ====================
++
++def _heartbeat_loop():
++  """每 5 秒向前端推送心跳，包含运行状态、ADB 存活、运行时长"""
++  while True:
++    time.sleep(5)
++    try:
++      adb_alive = False
++      if _adb:
++        try:
++          adb_alive = _adb.is_alive()
++        except Exception:
++          pass
++
++      uptime = int(time.time() - _bot_start_time) if _bot_running and _bot_start_time else 0
++
++      socketio.emit('heartbeat', {
++        'running': _bot_running,
++        'adb_alive': adb_alive,
++        'uptime': uptime,
++        'time': time.strftime('%H:%M:%S'),
++        'strategies': _strategy_switches.copy()
++      })
++
++      # 物理真机：ADB 掉线时发送专门事件并自动保护
++      if _bot_running and not adb_alive and _adb and getattr(_adb, 'is_physical_device', False):
++        global _waiting_for_reconnect, _reconnect_target_device
++        logging.getLogger('__main__').warning("物理设备断开连接，进入自动挂起保护模式...")
++        _reconnect_target_device = _adb.device
++        _waiting_for_reconnect = True
++        _api_stop_internal()
++        socketio.emit('adb_lost', {
++          'time': time.strftime('%H:%M:%S'),
++          'msg': '物理设备数据线已断开，进入自动挂机保护中...'
++        })
++      # 模拟器：ADB 掉线时仅警告
++      elif _bot_running and not adb_alive:
++        socketio.emit('adb_lost', {
++          'time': time.strftime('%H:%M:%S'),
++          'msg': 'ADB 连接已断开，请检查模拟器状态'
++        })
++        
++      # 物理真机自动恢复检测
++      if not _bot_running and _waiting_for_reconnect and _reconnect_target_device:
++        try:
++          import subprocess
++          out = subprocess.check_output(['adb', 'devices'], timeout=3).decode()
++          if _reconnect_target_device in out and 'device' in out.split(_reconnect_target_device)[1].split('\n')[0]:
++            logging.getLogger('__main__').info("🚀 检测到物理设备重新连接，正在自动恢复运行...")
++            _waiting_for_reconnect = False
++            _api_start_internal(_bot_start_kwargs)
++        except Exception:
++          pass
++    except Exception:
++      pass
++
++_heartbeat_thread = threading.Thread(target=_heartbeat_loop, daemon=True, name="Heartbeat")
++_heartbeat_thread.start()
++
++
++# ==================== 页面路由 ====================
++
++@app.route('/')
++def index():
++  return render_template('index.html')
++
++
++# WebSocket 连接时立即推送当前状态（解决页面刷新后状态丢失）
++@socketio.on('connect')
++def handle_ws_connect():
++  socketio.emit('status', {'running': _bot_running})
++  if _bot_running and _sales_strategy:
++    try:
++      socketio.emit('stage', {
++        'time': time.strftime('%H:%M:%S'),
++        'stage': _sales_strategy.get_current_stage()
++      })
++    except Exception:
++      pass
++
++
++# ==================== 自动检测 API ====================
++
++@app.route('/api/detect', methods=['GET'])
++def api_detect():
++  """一次性自动检测所有环境信息"""
++  result = {
++    'os': platform.system(),
++    'os_display': 'macOS' if platform.system() == 'Darwin' else 'Windows',
++    'adb_device': None,
++    'adb_ok': False,
++    'audio_engine': 'sck' if platform.system() == 'Darwin' else 'wasapi',
++    'bot_nickname': _app_config.BOT_NICKNAME or '',
++    'bot_persona': _app_config.BOT_PERSONA or '',
++    'product_info': _app_config.PRODUCT_INFO or '',
++    'reply_cooldown': _app_config.REPLY_COOLDOWN,
++    'guaranteed_reply_mins': _app_config.GUARANTEED_REPLY_MINS,
++    'strategies': _strategy_switches.copy(),
++    'running': _bot_running,  # 关键：告知前端当前是否在运行
++  }
++
++  # ADB 自动检测
++  try:
++    all_devices = ADBController.get_all_online_devices()
++    device = ADBController.auto_detect_device(preferred_device=_app_config.ADB_DEVICE)
++    if device:
++      result['adb_device'] = device
++      result['adb_ok'] = True
++    result['adb_devices'] = all_devices
++  except Exception:
++    pass
++
++  return jsonify(result)
++
++
++@app.route('/api/screenshot')
++def api_screenshot():
++  """获取 ADB 截图（base64 PNG）"""
++  global _adb
++  try:
++    if not _adb:
++      _adb = ADBController(config=_app_config)
++    img = _adb.screenshot()
++    if img is None:
++      return jsonify({'error': '截图失败'}), 500
++    buf = io.BytesIO()
++    img.save(buf, format='PNG')
++    b64 = base64.b64encode(buf.getvalue()).decode('ascii')
++    return jsonify({
++      'image': b64,
++      'width': img.size[0],
++      'height': img.size[1]
++    })
++  except Exception as e:
++    return jsonify({'error': str(e)}), 500
++
++
++# ==================== 配置保存 API ====================
++
++def _update_env_file(key, value):
++  """辅助函数：将配置持久化写入 .env 文件"""
++  env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.env')
++  try:
++    lines = []
++    if os.path.exists(env_path):
++      with open(env_path, 'r', encoding='utf-8') as f:
++        lines = f.readlines()
++        
++    key_prefix = f"{key}="
++    found = False
++    for i, line in enumerate(lines):
++      if line.strip().startswith(key_prefix):
++        # 如果原来的值没引号，且新值有各种特殊字符，用单引号包裹比较安全
++        lines[i] = f"{key}='{value}'\n"
++        found = True
++        break
++        
++    if not found:
++      lines.append(f"{key}='{value}'\n")
++      
++    with open(env_path, 'w', encoding='utf-8') as f:
++      f.writelines(lines)
++  except Exception as e:
++    logging.getLogger('__main__').error("写入 .env 失败: %s", e)
++
++@app.route('/api/config', methods=['POST'])
++def api_save_config():
++  """保存用户可配置项（隐藏 LLM/ASR 密钥）并持久化到 .env"""
++  data = request.json
++
++  # 只允许用户修改这些字段（LLM_API_KEY 等不暴露）
++  allowed_fields = {
++    'bot_nickname': 'BOT_NICKNAME',
++    'bot_persona': 'BOT_PERSONA',
++    'product_info': 'PRODUCT_INFO',
++    'reply_cooldown': 'REPLY_COOLDOWN',
++    'guaranteed_reply_mins': 'GUARANTEED_REPLY_MINS',
++    'adb_device': 'ADB_DEVICE',
++  }
++
++  for ui_key, env_key in allowed_fields.items():
++    if ui_key in data and data[ui_key] is not None:
++      val = data[ui_key]
++      if env_key in ('REPLY_COOLDOWN', 'GUARANTEED_REPLY_MINS'):
++        val = int(val)
++      # 1. 内存更新
++      setattr(_app_config, env_key, val)
++      # 2. 持久化到磁盘（转回字符串）
++      _update_env_file(env_key, str(val).replace("'", "\\'"))
++
++  # 保存策略开关
++  if 'strategies' in data:
++    for k, v in data['strategies'].items():
++      if k in _strategy_switches:
++        _strategy_switches[k] = bool(v)
++        env_key = f"ST_{k.upper()}"
++        _update_env_file(env_key, "true" if v else "false")
++
++  return jsonify({'ok': True})
++
++
++# ==================== 启动 / 停止 ====================
++
++@app.route('/api/start', methods=['POST'])
++def api_start():
++  """启动机器人"""
++  global _bot_running, _waiting_for_reconnect, _bot_start_kwargs
++
++  if _bot_running:
++    return jsonify({'error': '已在运行中'}), 400
++
++  _waiting_for_reconnect = False # 用户手动点击启动，清除挂起状态
++  data = request.json or {}
++  _bot_start_kwargs = data
++
++  try:
++    _api_start_internal(data)
++    return jsonify({'ok': True})
++  except Exception as e:
++    import traceback
++    logging.getLogger('__main__').error("启动失败: %s", traceback.format_exc())
++    return jsonify({'error': str(e)}), 500
++
++
++def _api_start_internal(data):
++  """内部启动机器人逻辑"""
++  global _bot_thread, _bot_running, _adb, _responder, _audio_listener, _sales_strategy
++
++  # 每次全新启动时，清空遗留的 ASR 记忆上下文，防止切换直播间后发生语境串台
++  _recent_sentences.clear()
++
++  if data.get('bot_nickname'):
++    _app_config.BOT_NICKNAME = data['bot_nickname']
++  if data.get('bot_persona'):
++    _app_config.BOT_PERSONA = data['bot_persona']
++  if data.get('product_info'):
++    _app_config.PRODUCT_INFO = data['product_info']
++  if data.get('reply_cooldown'):
++    _app_config.REPLY_COOLDOWN = int(data['reply_cooldown'])
++  if data.get('guaranteed_reply_mins') is not None:
++    _app_config.GUARANTEED_REPLY_MINS = float(data['guaranteed_reply_mins'])
++  
++  if data.get('adb_device') and data['adb_device'] != _app_config.ADB_DEVICE:
++    _app_config.ADB_DEVICE = data['adb_device']
++
++  if 'strategies' in data:
++    for k, v in data['strategies'].items():
++      if k in _strategy_switches:
++        _strategy_switches[k] = bool(v)
++
++  _adb = ADBController(config=_app_config)
++
++  # 共享 OCR reader
++  import easyocr
++  logging.getLogger('__main__').info("初始化 EasyOCR 模型...")
++  _ocr_reader = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++  logging.getLogger('__main__').info("EasyOCR 初始化完成")
++
++  _responder = Responder(app_config=_app_config, adb=_adb, ocr_reader=_ocr_reader)
++  # 将策略开关注入到 responder 实例
++  _responder._strategy_switches = _strategy_switches
++
++  _sales_strategy = SalesStrategy(app_config=_app_config, silence_timeout=20)
++
++  last_reply_time = [0.0]
++  last_audio_time = [time.time()]
++  voice_alert_triggered = [False]
++
++  def handle_stage_change(stage_name):
++    socketio.emit('stage', {
++      'time': time.strftime('%H:%M:%S'),
++      'stage': stage_name
++    })
++
++  _sales_strategy.on_stage_change = handle_stage_change
++
++  _sending_in_progress = [False]  # 防止多线程并发生成同样的回复
++
++  def try_send_reply(stage, context_list):
++    """后台线程：生成并发送一条弹幕"""
++    # 停止后立即放弃发送
++    if not _bot_running:
++      return
++    # 有线程正在发送中，跳过本轮，防止并发生成同样的回复
++    if _sending_in_progress[0]:
++      return
++    _sending_in_progress[0] = True
++    try:
++      if not context_list:
++        # ASR 回调可能只是比兜底计时晚了零点几秒，先等 3 秒给 ASR 一个追赶机会
++        time.sleep(3)
++        context_list = list(_recent_sentences)
++      
++      if not context_list:
++        # 等了 3 秒仍然没有音频数据，走冷场话术
++        logging.getLogger('__main__').warning("⚠️ 监听通道当前零音频数据，触发驻场冷场/破冰话术池")
++        import random
++        cold_pool = [
++            "怎么没声音了呀", 
++            "蹲一个介绍", 
++            "前排听课", 
++            "挂着听听", 
++            "主播今天状态不错啊",
++            "有没有什么福利呀",
++            "来了来了",
++            "坐等上链接",
++            "这个好看呀",
++            "想要+1",
++        ]
++        # 冷场话术也要去重：如果刚发过的就排除掉
++        if hasattr(_responder, '_sent_history'):
++          _recent_cold = set(list(_responder._sent_history)[-5:])
++          _available = [c for c in cold_pool if c not in _recent_cold]
++          if _available:
++            cold_pool = _available
++        reply = random.choice(cold_pool)
++        socketio.emit('log', {
++          'time': time.strftime('%H:%M:%S'),
++          'type': 'warning',
++          'msg': f'零音频输入，触发挂机驻场话术: {reply}'
++        })
++      else:
++        context = " ".join(context_list)
++        reply = _responder.generate_reply(
++          username=_app_config.BOT_NICKNAME or "用户",
++          message=context,
++          sales_stage=stage,
++        )
++
++      if not reply or not _bot_running:
++        return
++      result = _responder.send_reply(reply, sales_stage=stage)
++      if result:
++        # 发送成功后只保留最新 1 条，防止旧内容主导 LLM 反复生成同款回复
++        if len(_recent_sentences) > 1:
++          latest = _recent_sentences[-1]
++          _recent_sentences.clear()
++          _recent_sentences.append(latest)
++        socketio.emit('reply_sent', {
++          'time': time.strftime('%H:%M:%S'),
++          'reply': reply,
++          'stage': stage,
++        })
++    finally:
++      _sending_in_progress[0] = False
++
++  def handle_audio(text):
++    """ASR 回调：识别到主播说的话"""
++    # 停止后不再处理任何 ASR 事件
++    if not _bot_running:
++      return
++    stage = _sales_strategy.get_current_stage()
++    # 推送到前端
++    socketio.emit('asr', {
++      'time': time.strftime('%H:%M:%S'),
++      'text': text[:80],
++      'stage': stage,
++    })
++
++    # 上下文记忆
++    if text.strip():
++      _recent_sentences.append(text.strip())
++      last_audio_time[0] = time.time()
++      voice_alert_triggered[0] = False  # 收到声音，解警
++
++    # 更新销售阶段
++    _sales_strategy.update_from_asr(text)
++
++    # 冷却检查
++    now = time.time()
++    cooldown = _STAGE_COOLDOWN_MAP.get(stage, _app_config.REPLY_COOLDOWN)
++    if now - last_reply_time[0] >= cooldown:
++      last_reply_time[0] = now
++      threading.Thread(
++        target=try_send_reply,
++        args=(stage, list(_recent_sentences)),
++        daemon=True
++      ).start()
++
++  def run_bot():
++    global _bot_running, _bot_start_time
++    _bot_running = True
++    _bot_start_time = time.time()
++    socketio.emit('status', {'running': True})
++    try:
++      # 真机场景：scrcpy 把手机音频推到 Mac 扬声器 → SCK 从系统音频直采
++      # sounddevice 不可用（这台 Mac 无麦克风输入设备）
++      scrcpy_proc = None
++      if _adb.is_physical_device:
++        import subprocess as _sp
++        _scrcpy_cmd = [
++          "scrcpy", "-s", _adb.device,
++          "--no-video",              # 不要视频画面
++          "--audio-source=output",   # 抓手机内部音频输出（直播声音）
++          "--audio-buffer=50",       # 增加音频缓冲，防止爆音和丢包断流
++          # 刚刚移除了与 output 互斥的 audio-dup，防止引擎原地爆炸闪退
++          # 不加 --no-playback：声音要在 Mac 扬声器播放，SCK 才能从系统音频层面采集
++        ]
++        try:
++          scrcpy_proc = _sp.Popen(_scrcpy_cmd, stdout=_sp.DEVNULL, stderr=_sp.PIPE)
++          global _scrcpy_proc
++          _scrcpy_proc = scrcpy_proc
++          logging.getLogger('__main__').info("scrcpy 音频转发已启动 (PID=%d) → 手机音频将通过 Mac 系统音频路由", scrcpy_proc.pid)
++          import time as _t; _t.sleep(2)  # 等 scrcpy server 在手机端启动
++        except Exception as e:
++          logging.getLogger('__main__').warning("scrcpy 启动失败: %s，ASR 可能无法工作", e)
++
++      logging.getLogger('__main__').info("正在创建 AudioListener (device=%s)...", _adb.device)
++      _audio_listener_instance = AudioListener(
++        device_serial=_adb.device, app_config=_app_config
++      )
++      logging.getLogger('__main__').info("AudioListener 创建成功 (引擎=%s, ASR=%s)", 
++                                         _audio_listener_instance.engine, _audio_listener_instance.asr_engine)
++      # 保存全局引用以便停止
++      global _audio_listener
++      _audio_listener = _audio_listener_instance
++
++      handle_stage_change(_sales_strategy.get_current_stage())
++      _audio_listener_instance.start_listening(callback=handle_audio)
++
++      logging.getLogger('__main__').info("全链路启动完成，正在监听直播声音...")
++
++      # 启动时保存顶部区域基准截图，用于后续检测是否换了直播间
++      _room_ref_top = None
++      try:
++        import numpy as _np
++        _ref_img = _adb.screenshot()
++        if _ref_img is not None:
++          _ref_arr = _np.array(_ref_img)
++          # 取顶部 1/5 区域（主播头像/名字/关注按钮）
++          _room_ref_top = _ref_arr[:int(_ref_arr.shape[0] * 0.2), :, :].copy()
++          logging.getLogger('__main__').info("🎯 已保存直播间顶部基准截图，用于换房检测")
++      except Exception:
++        pass
++
++      # start_listening 内部会阻塞，我们同时使用它的外层守护循环抛出无语音时的强制兜底弹幕
++      while _bot_running:
++        time.sleep(1)
++        now = time.time()
++        
++        # 【新增：5分钟静音致命警告】
++        if now - last_audio_time[0] >= 300 and not voice_alert_triggered[0]:
++          voice_alert_triggered[0] = True
++          logging.getLogger('__main__').error("🚨 警告：连续 5 分钟没有任何声音输入，存在封号风险！")
++          socketio.emit('log', {
++            'time': time.strftime('%H:%M:%S'),
++            'type': 'error',
++            'msg': '🚨 致命风险：已连续 5 分钟未捕获任何声音！纯机器人盲打有极速封号危险，请检查监听设备！'
++          })
++          # macOS 短促警报声
++          if platform.system() == 'Darwin':
++            import os
++            os.system('afplay /System/Library/Sounds/Ping.aiff &')
++        
++        mins = _app_config.GUARANTEED_REPLY_MINS
++        if mins > 0:
++          # 如果配置了兜底时间，且最后一次发弹幕时间超过该时间（或者开播超过该时间都没发），强制发一条
++          if last_reply_time[0] == 0.0:
++             # 首次：赋予启动基准时间，防止启动立刻爆一条
++             last_reply_time[0] = _bot_start_time
++          
++          if now - last_reply_time[0] >= mins * 60:
++             logging.getLogger('__main__').info("👻 触发兜底发送机制（已沉默超过 %d 分钟）", mins)
++             last_reply_time[0] = now
++             stage_curr = _sales_strategy.get_current_stage()
++             threading.Thread(
++               target=try_send_reply,
++               args=(stage_curr, list(_recent_sentences)),
++               daemon=True
++             ).start()
++
++        # ===== 退出直播间自动停止 =====
++        # 每 30 秒截图检测一次，如果连续 2 次都找不到直播间特征元素（聊一聊/说点什么），
++        # 则说明已经不在直播间了，自动停止机器人
++        if not hasattr(run_bot, '_exit_check_time'):
++          run_bot._exit_check_time = now
++          run_bot._exit_miss_count = 0
++        if now - run_bot._exit_check_time >= 30 and _adb:
++          run_bot._exit_check_time = now
++          try:
++            _exit_img = _adb.screenshot()
++            if _exit_img is not None:
++              import numpy as _np
++              _arr = _np.array(_exit_img)
++              _h = _arr.shape[0]
++              # 只检测底部 1/4 区域
++              _crop = _arr[int(_h * 0.75):, :, :]
++              _reader = _responder._ensure_ocr()
++              _results = _reader.readtext(_crop)
++              _texts = [t[1].strip() for t in _results if t[2] > 0.3]
++              _all_text = ' '.join(_texts)
++              # 检测直播间底部特征词
++              _live_keywords = ['聊一聊', '说点什么', '参与讨论', '写评论', '礼物', '分享']
++              _bottom_ok = any(kw in _all_text for kw in _live_keywords)
++              
++              # 同时检测顶部是否发生了大幅变化（换了主播 = 换了直播间）
++              _top_changed = False
++              if _room_ref_top is not None:
++                _cur_top = _arr[:int(_h * 0.2), :, :]
++                # 计算顶部像素差异率
++                _diff = _np.abs(_cur_top.astype(float) - _room_ref_top.astype(float))
++                _change_ratio = (_diff > 30).mean()  # 像素差超过30的比例
++                if _change_ratio > 0.4:  # 超过 40% 变化 = 换了房间
++                  _top_changed = True
++                  logging.getLogger('__main__').warning("⚠️ 顶部区域发生大幅变化 (差异率 %.1f%%)，疑似换了直播间", _change_ratio * 100)
++
++              if _bottom_ok and not _top_changed:
++                run_bot._exit_miss_count = 0  # 还在原来的直播间
++              else:
++                run_bot._exit_miss_count += 1
++                _reason = '换了直播间' if _top_changed else '未检测到直播间特征'
++                logging.getLogger('__main__').warning("⚠️ %s（连续第 %d 次）", _reason, run_bot._exit_miss_count)
++              if run_bot._exit_miss_count >= 2:
++                logging.getLogger('__main__').error("🚪 检测到已退出直播间，自动停止机器人！")
++                socketio.emit('log', {
++                  'time': time.strftime('%H:%M:%S'),
++                  'type': 'error',
++                  'msg': '🚪 检测到已退出直播间，机器人已自动停止'
++                })
++                _bot_running = False
++                break
++          except Exception as _e:
++            logging.getLogger('__main__').debug("退出检测异常: %s", _e)
++
++    except Exception as e:
++      import traceback
++      logging.getLogger('__main__').error("机器人异常退出: %s\n%s", e, traceback.format_exc())
++      # 异常退出也要及时通知前端
++      socketio.emit('log', {
++        'time': time.strftime('%H:%M:%S'),
++        'type': 'error',
++        'msg': f'机器人异常崩溃: {e}'
++      })
++    finally:
++      _bot_running = False
++      _bot_start_time = 0
++      socketio.emit('status', {'running': False})
++
++  _bot_thread = threading.Thread(target=run_bot, daemon=True)
++  _bot_thread.start()
++
++
++@app.route('/api/stop', methods=['POST'])
++def api_stop():
++  """停止机器人"""
++  global _waiting_for_reconnect
++  _waiting_for_reconnect = False # 用户主动停止，消除挂起状态
++  _api_stop_internal()
++  return jsonify({'ok': True})
++
++
++def _api_stop_internal():
++  """内部停止逻辑"""
++  global _bot_running, _audio_listener, _bot_start_time, _scrcpy_proc
++  _bot_running = False
++  _bot_start_time = 0
++  if _audio_listener:
++    try:
++      _audio_listener.stop_listening()
++    except Exception:
++      pass
++  # 停止 scrcpy 音频转发
++  if _scrcpy_proc:
++    try:
++      _scrcpy_proc.terminate()
++      _scrcpy_proc = None
++      logging.getLogger('__main__').info("scrcpy 音频转发进程已停止")
++    except Exception:
++      pass
++  socketio.emit('status', {'running': False})
++
++
++def start_web(port=8080, open_browser=True):
++  """启动 Web 控制面板"""
++  if open_browser:
++    threading.Timer(1.5, lambda: webbrowser.open(f'http://localhost:{port}')).start()
++  socketio.run(app, host='0.0.0.0', port=port, debug=False, allow_unsafe_werkzeug=True)
++
++
++if __name__ == '__main__':
++  start_web()
+
+commit 1b0dbfcb6a2dc26f49a9ae6b5edfd3eab3a91496
+Author: linzifeng200422-ui <linzifeng200422@gmail.com>
+Date:   Mon Mar 23 15:30:53 2026 +0800
+
+    自动同步: 2026-03-23 15:30:53
+
+diff --git a/core/responder.py b/core/responder.py
+new file mode 100644
+index 0000000..79a710a
+--- /dev/null
++++ b/core/responder.py
+@@ -0,0 +1,778 @@
++"""
++responder.py — 基于 ADB + LLM 的微信视频号直播弹幕智能回复
++
++发送流程（多级降级 + 防漏验证）：
++  1. UIA2 节点扫描定位「聊一聊」→ OCR 截屏定位 → 硬配置坐标兜底
++  2. UIA2 剪贴板粘贴中文 → 检查返回值
++  3. UIA2 节点扫描定位「发送」→ OCR 截屏定位 → 硬配置坐标兜底
++  4. 像素差对比验证 → 暴击补偿重试 → 强制 back 破局
++  失败自动重试 1 次
++
++回复生成（三级降级）：
++  1. LLM 智能回复（含销售阶段 + 商品上下文 Prompt）
++  2. 关键词规则匹配引擎
++  3. 12 销售阶段兜底话术池随机抽取
++"""
++import os
++import random
++import time
++import threading
++import re
++from collections import deque
++from datetime import date
++
++import easyocr
++import numpy as np
++from openai import OpenAI
++
++from config.settings import AppConfig
++from core.adb_controller import ADBController
++from utils.logger import setup_logger
++
++logger = setup_logger(__name__)
++
++# 截图比较时取屏幕底部 1/5 区域，键盘弹出/消失会导致该区域大幅变化
++_BOTTOM_RATIO = 0.2
++# 像素变化阈值：底部区域平均像素差 > 此值 → 认为界面发生了变化
++_PIXEL_DIFF_THRESHOLD = 15
++
++# 针对 12 个销售阶段配置不同的弹幕冷却时间（秒）
++# key 与 SalesStage 枚举名对齐，作为「一个真实粉丝」的合理发言间隔，避免过快被判定为水军
++_STAGE_COOLDOWN_MAP = {
++    "HOOK_RETENTION": 8,        # 悬念留人（不怎么说话）
++    "ENGAGEMENT_TAGGING": 8,    # 互动打标签
++    "PAIN_POINT": 8,            # 痛点挖掘
++    "SOLUTION_ITCH": 6,         # 提供方案
++    "CORE_ENDORSEMENT": 6,      # 核心卖点
++    "VISUAL_PROOF": 6,          # 场景验货
++    "PRICE_ANCHOR": 5,          # 竞品对比
++    "PRICE_REVEAL": 5,          # 破底价
++    "BONUS_STACKING": 5,        # 赠品叠加
++    "URGENCY_SCARCITY": 4,      # 限时限量（开始活跃）
++    "CALL_TO_ACTION": 4,        # 逼单倒数（最活跃）
++    "RISK_REVERSAL": 5,         # 售后兜底
++}
++
++# 策略2：各阶段沉默概率（0~1），模拟真人偶尔走神不说话
++# 注意：概率不能太高，否则结合 ASR 间歇（阶段频繁重置到 HOOK）会导致完全不发言
++_STAGE_SKIP_PROB = {
++    "HOOK_RETENTION": 0.15,     # 15% 偶尔走神
++    "ENGAGEMENT_TAGGING": 0.1,
++    "PAIN_POINT": 0.1,
++    "SOLUTION_ITCH": 0.1,
++    "CORE_ENDORSEMENT": 0.1,
++    "VISUAL_PROOF": 0.1,
++    "PRICE_ANCHOR": 0.1,
++    "PRICE_REVEAL": 0.05,
++    "BONUS_STACKING": 0.05,
++    "URGENCY_SCARCITY": 0.05,   # 高潮期几乎不跳过
++    "CALL_TO_ACTION": 0.05,
++    "RISK_REVERSAL": 0.1,
++}
++
++# 12 个销售阶段的兜底话术池（在无网络/无大模型时随机抽取，每阶段20条起）
++# key 与 SalesStage 枚举名对齐
++_STAGE_FALLBACK_POOL = {
++    "HOOK_RETENTION": [
++        "哇今天讲什么好东西", "刚好刷到，看看", "这是啥品种呀", "这个看起来有点意思", "这颜值绝了",
++        "先观望一下", "刚进来，主播再说遍", "这东西实用吗", "感觉好高级的样子", "有点心动了",
++        "看着质感不错", "想看实物细节", "主播再展示一下呗", "这个是什么材质的啊", "好特别的设计"
++    ],
++    "ENGAGEMENT_TAGGING": [
++        "1", "扣1了", "想要想要", "点赞啦", "已分享",
++        "想要这个！", "关注主播啦", "怎么买呀", "求个福袋", "看看我看看我",
++        "想要", "来了来了", "1111", "点赞点赞", "互动一波"
++    ],
++    "PAIN_POINT": [
++        "太真实了，我之前买的就坏了", "确实有这个烦恼", "之前踩过坑，心累", "对对对，深有体会", "说中我痛点了",
++        "以前买的都不好用", "扎心了", "遇到过同样的问题", "确实不好挑", "这问题怎么破"
++    ],
++    "SOLUTION_ITCH": [
++        "这个设计绝绝子", "竟然还能这么用", "感觉能解决大问题", "这个功能好实用", "好神奇啊",
++        "长在我的审美上了", "这个可以有", "看着很省事", "懒人福音呀", "能近点看看吗"
++    ],
++    "CORE_ENDORSEMENT": [
++        "用料好扎实", "细节做得很到位", "这质感没得说", "不愧是大牌平替", "看着质量真不错",
++        "近看真的很精细", "这做工绝了", "我看得很清楚，挺好", "品质看着在线", "买过别家的没这个好"
++    ],
++    "VISUAL_PROOF": [
++        "这也太好看了吧", "送人倍有面子", "实物原来这么美", "看着就好诱人", "日常用太合适了",
++        "放办公室刚刚好", "这效果也太明显了", "这也太搭了吧", "好想马上拥有", "我感觉我能天天用"
++    ],
++    "PRICE_ANCHOR": [
++        "平时肯定不止这个价", "实体店看好贵", "这做工卖这个价算良心了", "省吃俭用也想买", "赚到了感觉",
++        "比我想象的便宜", "性价比确实高", "这牌子平时不怎么打折", "看着像几百块的", "这波不亏"
++    ],
++    "PRICE_REVEAL": [
++        "这价？真的假的", "太划算了吧", "这价格有点心动", "这波羊毛我要薅", "绝了这价",
++        "不敢相信", "我要买我要买", "这价格爱了爱了", "太香了吧", "这个价可以试错"
++    ],
++    "BONUS_STACKING": [
++        "还送这么多呀", "赠品看着好实在", "一套下来挺值的", "大方啊主播", "赠品我都想要",
++        "这也太丰盛了吧", "买一送N吗", "赠送的这些正好用得上", "感觉捡到宝了", "加量不加价"
++    ],
++    "URGENCY_SCARCITY": [
++        "怎么库存这么少", "啊？就剩这点了？", "我要去拍了", "纠结了一下差点没抢到", "还有吗还有吗",
++        "刷新就没库存了...", "吓得我赶紧下单", "这掉得也太快了吧", "还能加点库存吗", "太难抢了吧"
++    ],
++    "CALL_TO_ACTION": [
++        "买来试试看", "忍不住下了单", "已拍，期待收货", "买了买了", "直接拿下",
++        "给自己买个礼物", "先拍为敬", "已经买好啦", "下单成功", "给自己安排上了"
++    ],
++    "RISK_REVERSAL": [
++        "能退换那就放心了", "有运费险可以盲入", "售后有保障就行", "这服务可以的", "打消了我的顾虑",
++        "这下可以闭眼入了", "试错成本为0", "那我也来试试", "感觉挺靠谱", "买来试试先"
++    ],
++}
++
++
++def _screen_changed(img_before, img_after, region_ratio=_BOTTOM_RATIO) -> bool:
++  """
++  比较两张截图的底部区域，判断界面是否发生了明显变化
++
++  键盘弹出/消失、输入框出现/消失都会导致底部大面积像素变化
++  """
++  if img_before is None or img_after is None:
++    return False
++  try:
++    arr1 = np.array(img_before)
++    arr2 = np.array(img_after)
++    # 取底部区域
++    h = arr1.shape[0]
++    y_start = int(h * (1 - region_ratio))
++    crop1 = arr1[y_start:, :, :3].astype(float)
++    crop2 = arr2[y_start:, :, :3].astype(float)
++    # 尺寸不一致时跳过比较
++    if crop1.shape != crop2.shape:
++      return False
++    diff = np.mean(np.abs(crop1 - crop2))
++    logger.debug("底部区域像素差: %.1f (阈值 %d)", diff, _PIXEL_DIFF_THRESHOLD)
++    return diff > _PIXEL_DIFF_THRESHOLD
++  except Exception as e:
++    logger.debug("截图比较异常: %s", e)
++    return False
++
++
++class Responder:
++  """基于 ADB + LLM 的直播间智能弹幕回复"""
++
++  # 防封：每日最大发送条数（超限后自动停发，防止被标记为水军）
++  DAILY_SEND_LIMIT = 200
++  # 防封：连续发送多少条后触发冷却翻倍
++  CONSECUTIVE_THRESHOLD = 5
++
++  def __init__(self, app_config: AppConfig = None, adb=None, ocr_reader=None):
++    if app_config is None:
++        app_config = AppConfig.from_env()
++    self.config = app_config
++    self.persona = self.config.BOT_PERSONA
++    self._last_reply_time = 0.0
++    self.adb = adb
++    
++    # 策略开关：前端 UI 会注入配置到此字典，默认全部开启
++    self._strategy_switches = {
++        "cmd_echo": True,
++        "jitter_delay": True,
++        "silence_skip": True,
++        "dedup_memory": True,
++        "emotion_follow": True,
++        "typo_humanize": True,
++        "screen_aware": True,
++    }
++    
++    # 策略3：发送历史环形缓冲区，防止发送极度类似的话术
++    self._sent_history = deque(maxlen=10)
++
++    # 并发发送锁（防止多个线程同时调用 do_send 导致 ADB 抢占、像素差验证错乱）
++    self._send_lock = threading.Lock()
++
++    # OCR reader（优先使用外部传入的共享实例）
++    self._ocr = ocr_reader
++
++    # 坐标缓存：记住上次 OCR 成功定位到的按钮坐标，下次直接复用谱过 OCR
++    # 格式: {"key": {"pos": (x, y), "ts": time.time()}}
++    # 缓存 TTL: 5分钟，超过后强制重新 OCR（防止直播间切换场景后坐标漂移）
++    self._cached_pos: dict[str, dict] = {}
++    # UIA2 盲区标记：微信直播间的 UI 树是空的，首次确认后直接跳过 UIA2 省 3-5s
++    self._uia2_blind = False
++
++    # LLM 客户端对象与当前缓存的 Key
++    self._client = None
++    self._cached_api_key = None
++
++    # ===== 防封：每日消息计数 =====
++    self._daily_count = 0
++    self._daily_date = date.today()
++
++    # ===== 防封：连续发送计数 + 冷却递增 =====
++    # 连续发 N 条后冷却翻倍，空闲 15 分钟后重置
++    self._consecutive_sends = 0
++    self._last_consecutive_reset = time.time()
++
++    # [关键优化] 提前在后台线程预热 EasyOCR（避免懒加载时 ~65s 阻塞导致 UIA2 session 超时失效）
++    # 外部传入了 ocr_reader 则直接复用，不重复加载
++    if self._ocr is None:
++      import threading as _threading
++      def _warmup():
++        logger.info("后台预热 EasyOCR 模型（避免首次发送时阻塞）...")
++        self._ocr = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++        logger.info("EasyOCR 预热完成，首次发送将零延迟加载")
++      _threading.Thread(target=_warmup, daemon=True, name="EasyOCR-Warmup").start()
++
++
++  def _get_llm_client(self):
++    """延迟并动态实例化 OpenAI 客户端，当 API Key 改变时自动重建"""
++    current_key = self.config.LLM_API_KEY
++    if not current_key or current_key == "your_api_key_here":
++      return None
++
++    if self._client is None or self._cached_api_key != current_key:
++      logger.info("动态初始化或重建 LLM 客户端: [%s]", self.config.LLM_MODEL)
++      self._client = OpenAI(api_key=current_key, base_url=self.config.LLM_API_BASE)
++      self._cached_api_key = current_key
++
++    return self._client
++
++  def generate_reply(self, username: str, message: str, sales_stage: str = "默认阶段", product_info: str = "当前主推品") -> str:
++    """
++    结合 LLM 人设生成智能回复
++    注：username 参数为兼容遗留接口保留，在新版真实消费者 prompt 中不再送入 LLM，仅用于日志
++    """
++    logger.info("收到 [%s]: %s (阶段: %s)", username, message, sales_stage)
++
++    # 策略7：指令跟随直通（正则拦截），取决于UI开关
++    if self._strategy_switches.get('cmd_echo', True):
++        cmd_match = re.search(r'[扣打加回回复留言][一二三四五六七八九十\d]', message)
++        if cmd_match:
++            digit = cmd_match.group()[-1]
++            digit = digit.translate(str.maketrans('一二三四五六七八九十', '1234567890'))
++            logger.info("⚡ 命中指令直通，直接回复: %s", digit)
++            return digit
++
++    # 1. LLM 智能回复
++    client = self._get_llm_client()
++    if client:
++      try:
++        # 构建真实消费者视角的 System Prompt（融入6大消费者弹幕行为类型）
++        # 策略4/5b 动态影响 Prompt
++        emotion_rule = (f"4. 情绪跟随：感知主播话语中的情绪（激动/平缓/搞笑），你的回复必须同步相应的情绪浓度。\n" 
++                        if self._strategy_switches.get('emotion_follow', True) else "")
++        screen_rule = (f"5. 屏幕感知限制：你是隔着手机屏幕看直播的，闻不到气味、摸不到质感、尝不到味道。\n"
++                       f"   所以不能说'好香啊''好滑''好甜'这种需要亲身体验的话。\n"
++                       f"   要用间接表达：'看着就好香的样子''感觉应该很甜吧''香不香呀想种一盆'。\n"
++                       if self._strategy_switches.get('screen_aware', True) else "")
++
++        context_prompt = (
++            f"{self.persona}\n\n"
++            f"【直播间当前状态】\n"
++            f"- 销售阶段: {sales_stage}\n"
++            f"- 商品信息: {product_info}\n"
++            f"【核心要求】\n"
++            f"1. 跟随指令：主播说'扣1''打1''想要的扣XX'时，直接回'1'或对应内容，不要多说。\n"
++            f"2. 贴合商品：从主播话里判断卖什么（水果/花卉/护肤品/服装等），回复要具体。\n"
++            f"   例：卖水果→'看着好甜的样子'；卖花→'好漂亮想养一盆'；卖衣服→'这颜色我喜欢'。\n"
++            f"3. 禁止场控话术：禁止说'冲''抢''手慢无''左下角''上车''拍了拍了'等煽动性用语。\n"
++            f"{emotion_rule}"
++            f"{screen_rule}"
++            f"6. 自然多样：随机使用以下消费者行为之一：\n"
++            f"   - 好奇提问（'这个能放多久呀''适合油皮吗'）\n"
++            f"   - 真实感受（'看着好诱人啊''这颜色也太美了'）\n"
++            f"   - 犹豫纠结（'想买又怕踩雷''买大的还是小的好'）\n"
++            f"   - 体验分享（'我之前买过类似的挺好用''上次买的还没吃完呢'）\n"
++            f"   - 关心细节（'能保存多久''会不会掉色''包不包邮'）\n"
++            f"   - 简短赞叹（'哇好香啊''这也太好看了吧'）\n"
++        )
++
++        response = client.chat.completions.create(
++          model=self.config.LLM_MODEL,
++          messages=[
++            {"role": "system", "content": context_prompt},
++            {"role": "user",
++             "content": f"主播刚才说：{message}\n你作为消费者自然回一句弹幕（15字内，贴合商品，像真人打字）："}
++          ],
++          max_tokens=30,
++          temperature=0.85
++        )
++        reply = response.choices[0].message.content.strip()
++        # 去掉可能的引号包裹
++        reply = reply.strip('"\'""\u2018\u2019')
++        logger.debug("LLM 回复(阶段: %s): %s", sales_stage, reply)
++        return self._humanize(reply)
++      except Exception as e:
++        logger.error("LLM 调用失败，降级到本地规则: %s", e)
++
++    # 2. 本地规则兜底
++    return self._humanize(self._rule_based_reply(message, sales_stage))
++
++  def _humanize(self, text: str) -> str:
++    """策略5：低概率对文本做微扰，添加语气词或去标点，模拟真人打字不规范习惯"""
++    if not self._strategy_switches.get('typo_humanize', True):
++        return text
++
++    # 85% 概率不做任何处理，避免画蛇添足
++    if random.random() > 0.15:
++        return text
++        
++    mutations = [
++        lambda t: t.rstrip('。！？~，'),           # 去标点
++        lambda t: t + random.choice(['啊','呀','哦','嘞','噢','哈']),  # 加语气词
++        lambda t: t[0] + t if len(t) > 2 and random.random() > 0.5 else t,  # 首字重复（如好好看）
++    ]
++    try:
++        return random.choice(mutations)(text)
++    except Exception:
++        return text
++
++  def _is_too_similar(self, new_reply: str) -> bool:
++    """策略3：Jaccard相似度查重，避免重复发言暴露机器人身份"""
++    if len(new_reply) <= 1: # 扣1 这种不算重复
++        return False
++        
++    s1 = set(new_reply)
++    for old in self._sent_history:
++        s2 = set(old)
++        similarity = len(s1 & s2) / max(len(s1 | s2), 1)
++        if similarity > 0.6:  # 字符级重合度超过 60% 判定为相似
++            return True
++    return False
++
++  @staticmethod
++  def _rule_based_reply(message: str, sales_stage: str = "默认阶段") -> str:
++    """锚定式规则引擎（LLM 降级兜底），多条随机避免重复暴露水军痕迹"""
++    # 1. 犹豫不决型 → 探究与纠结
++    hesitate = [
++      (["太贵", "贵了", "便宜", "价格", "性价比"], [
++          "有点小贵呀，再蹲蹲看", "这价格能再少点吗主播", "感觉有点贵，纠结", "性价比高吗大家觉得", "等个发车好价"
++      ]),
++      (["好用吗", "值不值", "值吗", "划算", "效果好不好"], [
++          "有谁收到用过的说说吗", "这个好用不？", "纠结没用过不知道行不行", "一直在观望，好不好呀", "有人踩过坑吗，求真实评价"
++      ]),
++      (["别人家", "别家", "其他家", "同款"], [
++          "我之前买过别家的不太行", "这家质量会更好吗", "对比了好几家看晕了", "买过别家的不行，想试试这个", "这家靠谱吗"
++      ]),
++    ]
++    # 2. 明确需求型 → 问细节
++    intent = [
++      (["怎么卖", "多少钱", "价格", "几号链接", "买哪个"], [
++          "主播这个怎么卖呀", "是几号链接？", "价格能再给力点不", "哪个颜色好看推荐下", "想要，在哪看链接"
++      ]),
++      (["发什么快递", "快递", "包邮", "几天能到"], [
++          "发什么快递呢", "几天能收到呀急用", "包不包邮啊", "能不能发顺丰", "急件，能发快点吗"
++      ]),
++      (["发货", "什么时候", "多久到", "安排发货"], [
++          "今天拍今天能发吗", "最快什么时候能发走", "能帮忙加急发货吗", "大概几天到呀", "拍了什么时候发"
++      ]),
++      (["有没有", "有XX", "有黑色", "有白色", "尺码", "适合"], [
++          "还有其他颜色吗", "偏胖能穿吗主播", "尺码准不准？", "有适合我的码吗", "平时穿M这个拍多大"
++      ]),
++      (["怎么买", "怎么下单", "在哪买", "链接在哪", "购物车"], [
++          "没看到链接呀", "怎么拍啊", "是拍一发多少", "是这个链接吗", "在哪里看"
++      ]),
++    ]
++    # 3. 凑热闹型 → 真实感受
++    vibe = [
++      (["好看", "好不好", "怎么样", "漂亮", "绝绝子"], [
++          "我也觉得好看", "这颜值绝了呀", "审美到位", "看着是挺不错的", "心动了怎么办"
++      ]),
++      (["厉害", "666", "牛", "nb", "顶"], [
++          "主播好厉害", "哈哈哈太强了", "学到了学到了", "这个设计很巧啊", "今天长见识了"
++      ]),
++      (["哈哈", "笑死", "可爱", "有意思"], [
++          "哈哈哈有意思", "笑发财了我", "主播太搞笑了", "氛围真好", "很有意思"
++      ]),
++    ]
++    # 4. 质量/正品 → 谨慎跟风
++    trust = [
++      (["质量", "正品", "假的", "靠谱吗", "保真"], [
++          "质量真有这么神吗", "有售后吗质量不好包退不", "靠不靠谱呀有点虚", "质量过关的话想入", "怕踩雷先看看大家怎么说"
++      ]),
++    ]
++
++    for group in [hesitate, intent, vibe, trust]:
++      for keywords, replies in group:
++        if any(kw in message for kw in keywords):
++          reply = random.choice(replies)
++          logger.debug("规则匹配 [%s]: %s", keywords[0], reply)
++          return reply
++
++    # 如果没匹配上特定问题，且处于 12 阶段之一，则随机抽取一条阶段神回复兜底
++    if sales_stage in _STAGE_FALLBACK_POOL:
++      reply = random.choice(_STAGE_FALLBACK_POOL[sales_stage])
++      logger.debug("阶段兜底匹配 [%s]: %s", sales_stage, reply)
++      return reply
++
++    # 没匹配且不在 12 阶段中，不回防暴露
++    return ""
++
++  def _ensure_ocr(self):
++    """惰性初始化 OCR reader（首次调用时才加载模型）"""
++    if self._ocr is None:
++      logger.info("初始化 EasyOCR（仅首次）...")
++      self._ocr = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++    return self._ocr
++
++  def _find_button_pos(self, img, keyword: str) -> tuple | None:
++    """
++    用 OCR 在截图上定位按钮文字的中心坐标
++    
++    优化策略：只裁剪屏幕底部 1/3 区域进行 OCR 推理
++    按钮（聊一聊/发送）永远在屏幕下半部分，裁剪后推理面积减少 ~66%，速度提升 2-3 倍
++    返回的坐标已换算回全屏绝对坐标
++    """
++    if img is None:
++      return None
++    try:
++      reader = self._ensure_ocr()
++      arr = np.array(img)
++      h = arr.shape[0]
++      # 只取底部 1/2 进行 OCR，适配不同屏占比的实机
++      crop_y = int(h * 0.5)
++      cropped = arr[crop_y:, :, :]
++      
++      results = reader.readtext(cropped)
++      for (bbox, text, conf) in results:
++        if conf < 0.3:
++          continue
++        if keyword in text.strip():
++          xs = [p[0] for p in bbox]
++          ys = [p[1] for p in bbox]
++          cx = int((min(xs) + max(xs)) / 2)
++          cy = int((min(ys) + max(ys)) / 2) + crop_y
++          logger.debug("OCR 定位 '%s' → (%d, %d) [裁剪区域]", keyword, cx, cy)
++          # 缓存成功坐标，带时间戳实现 TTL 期限
++          self._cached_pos[keyword] = {"pos": (cx, cy), "ts": time.time()}
++          return (cx, cy)
++    except Exception as e:
++      logger.debug("OCR 定位 '%s' 失败: %s", keyword, e)
++    return None
++
++  def _find_button_cached_or_ocr(self, keywords: list, img=None) -> tuple | None:
++    """
++    三级加速定位：缓存坐标（TTL 5min）→ 局部 OCR → None
++    绝大多数时候直接命中缓存（0ms），只有首次或 TTL 到期时才跑 OCR
++    """
++    _CACHE_TTL = 300  # 5分钟失效，防止直播间切换场景后老坐标漂移
++    now = time.time()
++
++    # 第一级：缓存命中（瞬间返回）
++    for kw in keywords:
++      if kw in self._cached_pos:
++        entry = self._cached_pos[kw]
++        if now - entry["ts"] < _CACHE_TTL:
++          pos = entry["pos"]
++          logger.debug("缓存命中 '%s' → (%d, %d) [TTL剩余: %.0fs]", kw, pos[0], pos[1], _CACHE_TTL - (now - entry["ts"]))
++          return pos
++        else:
++          logger.debug("缓存过期 '%s'，重新 OCR", kw)
++          del self._cached_pos[kw]
++
++    # 第二级：局部 OCR（只扫底部 1/3）
++    if img is None:
++      img = self.adb.screenshot()
++    for kw in keywords:
++      pos = self._find_button_pos(img, kw)
++      if pos:
++        return pos
++
++    return None
++
++  def _try_click_suggestion(self) -> bool:
++    """
++    扫描直播间底部的推荐弹幕气泡并随机点击一个。
++    
++    微信视频号直播间在弹幕区域上方会展示 2~4 个推荐弹幕气泡（如 "来了" "好看" "666"），
++    点击后直接发送（不需要再手工输入+点发送按钮），行为非常像真人。
++    
++    实现方式：截图 → OCR 扫描底部 1/2 区域 → 寻找多个短文本候选 → 随机点击一个
++    """
++    try:
++      img = self.adb.screenshot()
++      if img is None:
++        return False
++      
++      reader = self._ensure_ocr()
++      arr = np.array(img)
++      h, w = arr.shape[:2]
++      
++      # 推荐气泡一般出现在屏幕底部 1/2 区域、弹幕列表的下方
++      crop_y = int(h * 0.5)
++      cropped = arr[crop_y:, :, :]
++      
++      results = reader.readtext(cropped)
++      
++      # 寻找气泡候选：短文本（2~8字）、置信度较高、排除已知按钮文字
++      excluded = {"聊一聊", "说点什么", "参与讨论", "写评论", "发送", "发表", "关注", "分享", "礼物"}
++      candidates = []
++      for (bbox, text, conf) in results:
++        text_clean = text.strip()
++        if conf < 0.5 or len(text_clean) < 1 or len(text_clean) > 8:
++          continue
++        if text_clean in excluded:
++          continue
++        # 计算文本中心坐标（换算回全屏坐标）
++        xs = [p[0] for p in bbox]
++        ys = [p[1] for p in bbox]
++        cx = int((min(xs) + max(xs)) / 2)
++        cy = int((min(ys) + max(ys)) / 2) + crop_y
++        candidates.append((text_clean, cx, cy, conf))
++      
++      if not candidates:
++        logger.debug("未找到推荐弹幕气泡")
++        return False
++      
++      # 随机选一个气泡点击
++      chosen = random.choice(candidates)
++      text, cx, cy, conf = chosen
++      logger.info("🫧 点击推荐弹幕气泡: '%s' → (%d, %d) [置信度: %.2f]", text, cx, cy, conf)
++      self.adb.tap(cx, cy)
++      
++      # 记录到发送历史（供去重用）
++      self._sent_history.append(text)
++      
++      # 等待发送动画
++      time.sleep(1.0)
++      return True
++    except Exception as e:
++      logger.debug("推荐气泡点击失败: %s", e)
++      return False
++
++  def _do_send(self, reply_text: str) -> bool:
++    """
++    单次发送尝试 — 方案B：分流架构 + 三重 BACK 守护
++
++    真机路线：点击聊一聊 → BACK收键盘(第1道) → 粘贴 → 检测键盘再弹→BACK(第2道) → 发送 → 防御BACK(第3道)
++    模拟器路线：点击聊一聊 → 等待 → 粘贴 → 发送（全程不按 BACK）
++    """
++    import subprocess as _sp
++
++    def _keyboard_shown() -> bool:
++      """检测软键盘是否正在显示"""
++      try:
++        out = _sp.check_output(
++          ['adb', '-s', self.adb.device, 'shell', 'dumpsys', 'input_method'],
++          timeout=1.5
++        ).decode()
++        return "mInputShown=true" in out
++      except Exception:
++        return False
++
++    def _safe_back(reason: str):
++      """仅在键盘确实弹出时才按 BACK"""
++      if _keyboard_shown():
++        logger.debug("🔽 %s → 检测到键盘弹出，执行 BACK 收起", reason)
++        self.adb.press_back()
++        time.sleep(0.8)
++      else:
++        logger.debug("🛡️ %s → 键盘未弹出，跳过 BACK 防止退出直播间", reason)
++
++    # 步骤 1: 截图保存基准
++    img_before = self.adb.screenshot()
++
++    # 步骤 2: 点击「聊一聊」— 缓存/OCR 定位优先，失败降级到坐标
++    chat_keywords = ["聊一聊", "说点什么", "参与讨论", "写评论"]
++    chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
++    if chat_pos:
++      self.adb.tap(chat_pos[0], chat_pos[1])
++    else:
++      logger.warning("未找到「聊一聊」按钮，使用兜底坐标")
++      cx, cy = map(int, self.config.CHAT_BTN_POS.split(','))
++      self.adb.tap(cx, cy)
++
++    # ========== 根据设备类型分流 ==========
++    if self.adb.is_physical_device:
++      # ===== 真机路线 =====
++      # 【第1道 BACK】等键盘完全弹出后收起，保留底部输入框
++      time.sleep(1.5)
++      _safe_back("第1道：点击聊一聊后收键盘")
++
++      # 二次确认：BACK 是否把输入框也关掉了
++      img_after_back = self.adb.screenshot()
++      if not _screen_changed(img_before, img_after_back):
++        logger.warning("⚠️ press_back 后底部输入框消失，重新点击「聊一聊」")
++        if chat_pos:
++          self.adb.tap(chat_pos[0], chat_pos[1])
++        else:
++          cx, cy = map(int, self.config.CHAT_BTN_POS.split(','))
++          self.adb.tap(cx, cy)
++        time.sleep(1.5)
++        _safe_back("第1道重试：重新点击后收键盘")
++    else:
++      # ===== 模拟器路线：直接等待，绝不按 BACK =====
++      time.sleep(1.5)
++
++    # 步骤 3: 验证输入框是否在底部保留
++    # 注意：模拟器（MuMu等）输入框弹出时底部像素变化幅度小，_screen_changed 容易误判"无变化"
++    # 模拟器路线跳过此检查，直接进入粘贴步骤；真机路线仍然做严格验证
++    if self.adb.is_physical_device:
++      img_after_chat = self.adb.screenshot()
++      if not _screen_changed(img_before, img_after_chat):
++        logger.warning("⚠️ 点击「聊一聊」后界面无变化，输入框可能未弹出")
++        return False
++    else:
++      logger.debug("模拟器路线：跳过聊一聊弹出检查，直接进入粘贴步骤")
++
++    # 步骤 4: 调用 UIA2 剪贴板粘贴文字
++    if not self.adb.input_text(reply_text):
++      logger.warning("⚠️ input_text 返回失败")
++      return False
++    time.sleep(0.8)
++
++    # 【第2道 BACK】粘贴后检测键盘是否又弹起（PASTE 事件容易唤醒键盘）
++    if self.adb.is_physical_device:
++      _safe_back("第2道：粘贴后检测键盘")
++
++    # 步骤 5: 点击「发送」按钮
++    img_with_input = self.adb.screenshot()
++    send_keywords = ["发送", "发表"]
++    send_pos = self._find_button_cached_or_ocr(send_keywords, img_with_input)
++    if send_pos:
++      self.adb.tap(send_pos[0], send_pos[1])
++    else:
++      parts = self.config.SEND_BTN_POS.split(",")
++      sx, sy = int(parts[0]), int(parts[1])
++      logger.debug("OCR 未找到「发送」，降级到坐标 (%d,%d) 并加入缓存", sx, sy)
++      self._cached_pos["发送"] = (sx, sy)
++      self.adb.tap(sx, sy)
++    time.sleep(1.0)
++
++    # 步骤 6: 验证发送是否成功
++    time.sleep(0.5)
++    img_after_send = self.adb.screenshot()
++    if not _screen_changed(img_before, img_after_send):
++      logger.warning("⚠️ 发送失败：界面对比无变化，消息未发出")
++      return False
++
++    # 【第3道 BACK】发送后防御性收起残留键盘/输入框
++    if self.adb.is_physical_device:
++      _safe_back("第3道：发送后防御性收起")
++
++    return True
++
++  def send_reply(self, reply_text: str, sales_stage: str = "默认阶段") -> bool:
++    """通过 ADB 在直播间发送弹幕（带验证 + 重试 + 并发锁 + 防封限流）"""
++    if not reply_text:
++      return False
++
++    # ===== 防封：每日消息上限检查 =====
++    today = date.today()
++    if self._daily_date != today:
++      # 跨天重置计数
++      self._daily_count = 0
++      self._daily_date = today
++    if self._daily_count >= self.DAILY_SEND_LIMIT:
++      logger.warning("🛑 今日已发送 %d 条，达到每日上限 %d，停止发送",
++                     self._daily_count, self.DAILY_SEND_LIMIT)
++      return False
++
++    # ===== 防封：连续发送冷却递增 =====
++    # 空闲超过 15 分钟，重置连续计数
++    if time.time() - self._last_consecutive_reset > 900:
++      self._consecutive_sends = 0
++      self._last_consecutive_reset = time.time()
++
++    # 获取当前阶段的基准冷却时间，未配置则使用默认值
++    base_cooldown = _STAGE_COOLDOWN_MAP.get(sales_stage, self.config.REPLY_COOLDOWN)
++
++    # 连续发送超过阈值后冷却翻倍（模拟真人不可能持续密集互动）
++    if self._consecutive_sends >= self.CONSECUTIVE_THRESHOLD:
++      base_cooldown *= 2
++      logger.debug("防封：连续发送 %d 条，冷却翻倍至 %ds",
++                   self._consecutive_sends, base_cooldown)
++    
++    # 策略1：注入 ±30% 的随机抖动延迟，使得发送节点拟人化（避免总是整10秒钟发）
++    if self._strategy_switches.get('jitter_delay', True):
++      jitter = base_cooldown * random.uniform(-0.3, 0.3)
++    else:
++      jitter = 0
++    current_cooldown = base_cooldown + jitter
++
++    # 非阻塞地检查冷却，避免排队时无效占用别的发短信时间
++    elapsed = time.time() - self._last_reply_time
++    if elapsed < current_cooldown:
++      logger.debug("冷却中，跳过（阶段 %s: %.1fs / %ss）", sales_stage, elapsed, current_cooldown)
++      return False
++
++    # 加锁：同一时刻只允许一个线程进行 ADB 发送操作
++    with self._send_lock:
++      # 获取到锁后，可能已经过了段时间，还要再 check 一遍冷却时间（Double-check Locking 原理）
++      elapsed = time.time() - self._last_reply_time
++      if elapsed < current_cooldown:
++        logger.debug("等待锁期间进入冷却，放弃发送（阶段 %s）", sales_stage)
++        return False
++
++      # 策略2：沉默概率计算。只有满足冷却后，才抛硬币决定是否跳过本次发言
++      if self._strategy_switches.get('silence_skip', True):
++        skip_prob = _STAGE_SKIP_PROB.get(sales_stage, 0.2)
++        if random.random() < skip_prob:
++          logger.info("👻 真人行为模拟：本轮沉默跳过发弹幕 (跳过概率: %.0f%%)", skip_prob * 100)
++          # 即使跳过了也得重置冷却，否则下次识别又会马上触发导致密集发，模拟"看了一会不带节奏"
++          self._last_reply_time = time.time()
++          return False
++        
++      # 策略3：强去重记忆拦截
++      if self._strategy_switches.get('dedup_memory', True):
++        if self._is_too_similar(reply_text):
++          logger.warning("♻️ 拦截极度相似弹幕: %s", reply_text)
++          # 不重置冷却，让下一次有效的话题尽早发出来
++          return False
++
++      logger.info("发送弹幕: %s", reply_text)
++      
++      # 最多尝试 2 次（初次 + 1 次重试）
++      for attempt in range(2):
++        if attempt > 0:
++          logger.info("重试发送（第 %d 次）...", attempt)
++          # 模拟器没有软键盘，按 BACK 就是退出直播间，所以模拟器上绝对不按
++          if self.adb.is_physical_device:
++            try:
++              import subprocess as _sp
++              _ime = _sp.check_output(['adb', '-s', self.adb.device, 'shell', 'dumpsys', 'input_method'], timeout=1.5).decode()
++              if "mInputShown=true" in _ime:
++                self.adb.press_back()
++              else:
++                logger.warning("🛡️ 重试前拦截盲退：键盘未弹出，跳过 BACK")
++            except Exception:
++              pass
++          time.sleep(0.8)
++
++        try:
++          if self._do_send(reply_text):
++            self._last_reply_time = time.time()
++            # 发送成功计入历史记忆，供往后去重比对
++            self._sent_history.append(reply_text)
++            # 防封：更新计数器
++            self._daily_count += 1
++            self._consecutive_sends += 1
++            self._last_consecutive_reset = time.time()
++            logger.info("✅ 弹幕发送成功（已验证）[今日第 %d/%d 条]",
++                        self._daily_count, self.DAILY_SEND_LIMIT)
++            return True
++        except Exception as e:
++          logger.error("发送异常: %s", str(e)[:120])
++
++      # 所有尝试均失败
++      logger.error("❌ 弹幕发送失败（已重试），放弃: %s", reply_text[:20])
++      # 模拟器上绝对不按 BACK；真机上仅在键盘弹出时才按
++      if self.adb.is_physical_device:
++        try:
++          import subprocess as _sp
++          _ime = _sp.check_output(['adb', '-s', self.adb.device, 'shell', 'dumpsys', 'input_method'], timeout=1.5).decode()
++          if "mInputShown=true" in _ime:
++            self.adb.press_back()
++        except Exception:
++          pass
++      return False
++
++
++if __name__ == '__main__':
++  # 使用 from_env() 确保加载 .env 配置
++  app_cfg = AppConfig.from_env()
++  resp = Responder(app_config=app_cfg)
++  test_reply = resp.generate_reply(
++    "TestUser", "怎么卖？",
++    sales_stage="CALL_TO_ACTION", product_info="iPhone 15 Pro"
++  )
++  print(f"回复: {test_reply}")
++  # result = resp.send_reply(test_reply, sales_stage="CALL_TO_ACTION")
++  # print(f"发送结果: {result}")
++
+diff --git a/main.py b/main.py
+new file mode 100644
+index 0000000..65d555d
+--- /dev/null
++++ b/main.py
+@@ -0,0 +1,204 @@
++"""
++main.py — 全链路多线程守护核心 (Phase 6)
++"""
++import sys
++import time
++import queue
++import threading
++import gc
++import easyocr
++
++from utils.logger import setup_logger
++from config.settings import AppConfig
++from core.adb_controller import ADBController
++from core.listener import DanmuListener
++from core.responder import Responder
++from core.audio_listener import AudioListener
++from core.sales_strategy import SalesStrategy, run_strategy_mock
++
++logger = setup_logger(__name__)
++
++
++def generate_reply_thread(danmu_queue, reply_task_queue, responder, sales_strategy):
++    """独立的弹幕回复生成线程，通过结合当时的话术阶段"""
++    logger.info("回复生成线程启动...")
++    while True:
++        try:
++            # 阻塞获取弹幕
++            username, message = danmu_queue.get(timeout=2.0)
++            
++            # 实时获取当前销售阶段
++            current_stage = sales_strategy.get_current_stage()
++            
++            # 从配置读取商品信息，供 LLM 生成针对性话术
++            product_info = responder.config.PRODUCT_INFO
++            reply_text = responder.generate_reply(
++                username, 
++                message, 
++                sales_stage=current_stage, 
++                product_info=product_info
++            )
++            
++            if reply_text:
++                reply_task_queue.put((reply_text, current_stage))
++                
++        except queue.Empty:
++            continue
++        except Exception as e:
++            logger.error("回复生成异常: %s", e)
++
++
++def adb_sender_thread(reply_task_queue, responder):
++    """独立的 ADB 发送线程"""
++    logger.info("ADB 发送执行线程启动...")
++    while True:
++        try:
++            task = reply_task_queue.get(timeout=2.0)
++            if isinstance(task, tuple):
++                reply_text, current_stage = task
++            else:
++                reply_text, current_stage = task, "默认阶段"
++                
++            logger.debug("准备发送弹幕: %s (阶段: %s)", reply_text, current_stage)
++            success = responder.send_reply(reply_text, sales_stage=current_stage)
++            if not success:
++                logger.warning("发送失败: %s", reply_text)
++        except queue.Empty:
++            continue
++        except Exception as e:
++            logger.error("ADB 发送异常: %s", e)
++
++
++def main():
++    logger.info("启动视频号直播间场控机器人 v2.0 (全链路高可用守护版)...")
++
++    # 0. 初始化全局配置并在内存中传递 (Dependency Injection)
++    app_config = AppConfig.from_env()
++
++    # 1. 初始化所有共享组件 (单例)
++    try:
++        adb = ADBController(config=app_config)
++    except Exception as e:
++        logger.error("ADB 初始化失败，可能模拟器未开启: %s", e)
++        sys.exit(1)
++
++    logger.info("初始化 EasyOCR 模型...")
++    ocr_reader = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++    logger.info("EasyOCR 初始化完成")
++
++    responder = Responder(app_config=app_config, adb=adb, ocr_reader=ocr_reader)
++    danmu_listener = DanmuListener(app_config=app_config, adb=adb, ocr_reader=ocr_reader)
++    audio_listener = AudioListener(device_serial=adb.device, asr_engine=app_config.ASR_ENGINE, app_config=app_config)
++    sales_strategy = SalesStrategy(silence_timeout=60)
++
++    # 2. 建立队列管道
++    asr_text_queue = queue.Queue(maxsize=100)
++    danmu_queue = queue.Queue(maxsize=1000)
++    reply_task_queue = queue.Queue(maxsize=100)
++
++    # 3. 构造并启动所有线程
++    threads = {}
++
++    # Thread 1: 录音监听 (start_listening 启动内部线程后立即返回，需要保持外层线程存活)
++    def run_audio_listener():
++        audio_listener.start_listening(callback=lambda text: asr_text_queue.put(text))
++        # 阻塞等待直到 is_running 变为 False，防止 Watchdog 误判线程崩溃
++        while audio_listener.is_running:
++            time.sleep(1)
++    t_audio = threading.Thread(target=run_audio_listener, daemon=True, name="Thread-Audio")
++    t_audio.start()
++    threads["Audio"] = (t_audio, run_audio_listener)
++
++    # Thread 2: 销售阶段策略判定
++    def run_strategy():
++        run_strategy_mock(sales_strategy, asr_text_queue)
++    t_strategy = threading.Thread(target=run_strategy, daemon=True, name="Thread-Strategy")
++    t_strategy.start()
++    threads["Strategy"] = (t_strategy, run_strategy)
++    
++    # Thread 3: 弹幕监听器 (堵塞型)
++    def run_danmu_listener():
++        danmu_listener.start_listening(callback=lambda u, m: danmu_queue.put((u, m)))
++    t_danmu = threading.Thread(target=run_danmu_listener, daemon=True, name="Thread-Danmu")
++    t_danmu.start()
++    threads["Danmu"] = (t_danmu, run_danmu_listener)
++
++    # Thread 4: 回复生成
++    def run_generate():
++        generate_reply_thread(danmu_queue, reply_task_queue, responder, sales_strategy)
++    t_generate = threading.Thread(target=run_generate, daemon=True, name="Thread-Generate")
++    t_generate.start()
++    threads["Generate"] = (t_generate, run_generate)
++
++    # Thread 5: ADB 点击与发送
++    def run_sender():
++        adb_sender_thread(reply_task_queue, responder)
++    t_adb_sender = threading.Thread(target=run_sender, daemon=True, name="Thread-Sender")
++    t_adb_sender.start()
++    threads["Sender"] = (t_adb_sender, run_sender)
++
++    logger.info("五大核心异步线程已全部就绪启动！✅")
++
++    # 4. Watchdog 高可用守护循环
++    consecutive_adb_failures = 0
++    gc_counter = 0  # GC 计数器：每 30 轮（5 分钟）执行一次
++    try:
++        while True:
++            time.sleep(10)
++            gc_counter += 1
++            
++            # A. 监控内存爆炸防崩溃 (由于长时间开播 OCR 和 LLM 可能导致的泄露)
++            if danmu_listener._seen_texts is not None and len(danmu_listener._seen_texts) > 500:
++                logger.info("Watchdog: 清理弹幕去重缓存防止 OOM")
++                while len(danmu_listener._seen_texts) > 100:
++                    try:
++                        danmu_listener._seen_texts.popitem(last=False)
++                    except KeyError:
++                        break
++            
++            # 每 5 分钟执行一次垃圾回收（而非每 10 秒）
++            if gc_counter >= 30:
++                gc.collect()
++                gc_counter = 0
++
++            # B. 监控线程是否存活，如果崩溃尝试重启 (以核心产生侧为主)
++            for t_name, (th, func) in threads.items():
++                if not th.is_alive():
++                    logger.warning("Watchdog: 检测到核心抓取线程 %s 挂掉，准备重启...", t_name)
++                    new_th = threading.Thread(target=func, daemon=True, name=f"Thread-{t_name}-Restart")
++                    new_th.start()
++                    threads[t_name] = (new_th, func)
++
++            # C. 监控 ADB 离线自动断线重连
++            if not adb.is_alive():
++                logger.error("Watchdog: 检测到 ADB 离线！准备触发断线重连！(%d/5次重试)", consecutive_adb_failures + 1)
++                consecutive_adb_failures += 1
++                try:
++                    # 尝试强制重启 ADB 服务
++                    import subprocess
++                    subprocess.run(["adb", "kill-server"], timeout=5)
++                    subprocess.run(["adb", "start-server"], timeout=10)
++                    subprocess.run(["adb", "connect", adb.device], timeout=10)
++                    
++                    if adb.is_alive():
++                        logger.info("Watchdog: ADB 重连恢复成功 ✅")
++                        consecutive_adb_failures = 0
++                        # 重连后清理 UIA2 session 以便能够恢复粘贴
++                        adb._kill_uia2_server()
++                except Exception as e:
++                    logger.error("Watchdog: ADB 断线自动恢复失败: %s", e)
++                
++                if consecutive_adb_failures > 5:
++                    logger.critical("ADB 连续重连失败 5 次！请人工介入检查手机或模拟器！")
++            else:
++                consecutive_adb_failures = 0
++
++    except KeyboardInterrupt:
++        logger.info("收到中止信号，正在关闭系统中...")
++        audio_listener.stop_listening()
++        danmu_listener.stop_listening()
++        time.sleep(1)
++        logger.info("系统安全退出")
++
++if __name__ == '__main__':
++    main()
+diff --git a/test_2.py b/test_2.py
+new file mode 100644
+index 0000000..c2f7177
+--- /dev/null
++++ b/test_2.py
+@@ -0,0 +1,48 @@
++import sys
++import os
++import time
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++from config.settings import AppConfig
++from core.adb_controller import ADBController
++from core.responder import Responder
++
++def main():
++    print("=== 测试 2：LLM 大语言模型生成 & ADB 模拟器发送 ===\n")
++    app_config = AppConfig.from_env()
++    
++    try:
++        print("检查 ADB 模拟器连接状态...")
++        adb = ADBController()
++    except Exception as e:
++        print(f"ADB 初始化失败，请打开 MuMu 模拟器并确保 adb connect，报错: {e}")
++        return
++        
++    responder = Responder(app_config=app_config, adb=adb)
++    
++    # 模拟几种直播间的弹幕和所处阶段
++    test_cases = [
++        ("张三", "主播，这个有运费险吗？", "RISK_REVERSAL"),
++        ("李四", "多少钱啊", "PRICE_REVEAL"),
++        ("王五", "刚进来，这是干嘛的", "HOOK_RETENTION")
++    ]
++    
++    for username, msg, stage in test_cases:
++        print(f"\n[模拟情景] 阶段: {stage} | 弹幕: {username} 说「{msg}」")
++        
++        reply = responder.generate_reply(username, msg, sales_stage=stage, product_info="直播间主推爆品")
++        print(f"[@{username}] LLM 思考出的话术: {reply}")
++        
++        print("开始指使 ADB 模拟点击屏幕「聊一聊」并发送文字...")
++        success = responder.send_reply(reply, sales_stage=stage)
++        if success:
++            print("=> 发送成功！(请看模拟器屏幕是否有动作)")
++        else:
++            print("=> 发送失败！(可能被拉长冷却时间拦截了，或者 OCR 没找到按钮)")
++            
++        time.sleep(12)  # 等待超过最长冷却期(10s)，确保下一条能发出去
++
++    print("\n测试结束。")
++
++if __name__ == "__main__":
++    main()
+diff --git a/test_5_full_e2e.py b/test_5_full_e2e.py
+new file mode 100644
+index 0000000..e7c2059
+--- /dev/null
++++ b/test_5_full_e2e.py
+@@ -0,0 +1,151 @@
++"""
++test_5_full_e2e.py — 全链路端到端测试
++
++完整流水线：
++  scrcpy 采集模拟器音频
++    → FunASR 流式识别主播语音
++    → SalesStrategy 判断当前销售阶段
++    → 每 N 秒主动发一条与阶段匹配的弹幕
++    → Responder + qwen3.5-plus 生成话术
++    → ADB 点击「聊一聊」→ 粘贴文字 → 点「发送」
++
++使用前：视频号直播已打开，ADB 已连接
++Ctrl+C 退出
++"""
++import sys, os, time, logging, threading
++from collections import deque
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++logging.basicConfig(
++    level=logging.INFO,
++    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s"
++)
++# 压制 FunASR 的 debug 级噪声
++logging.getLogger("root").setLevel(logging.WARNING)
++logging.getLogger("jieba").setLevel(logging.WARNING)
++logger = logging.getLogger("E2E")
++
++from config.settings import AppConfig
++from core.audio_listener import AudioListener
++from core.sales_strategy import SalesStrategy
++from core.responder import Responder
++from core.adb_controller import ADBController
++
++# ── 配置 ────────────────────────────────────────────────────────────
++# bot 监听到主播说话后，最短等多少秒再发一条弹幕（防刷屏）
++REPLY_INTERVAL = 15       # 秒
++# 每次发言以「主播最近说的话」作为弹幕 @ 目标用户
++BOT_TARGET_USER = "主播"  # 模拟弹幕用户名，让 Responder 生成对应语境
++# ────────────────────────────────────────────────────────────────────
++
++def main():
++    print("=" * 60)
++    print("  全链路 E2E 测试：主播语音 → LLM话术 → ADB自动发弹幕")
++    print("=" * 60)
++    print()
++    print("▶ 模拟器里视频号直播应已打开")
++    print("▶ 等待主播或直播中有声音，bot 自动发弹幕")
++    print(f"▶ 每 {REPLY_INTERVAL}s 最多发一次")
++    print("▶ Ctrl+C 退出")
++    print()
++
++    cfg = AppConfig.from_env()
++    print(f"[配置] 模型: {cfg.LLM_MODEL} | Bot昵称: {cfg.BOT_NICKNAME or '(未设置)'}")
++    print()
++
++    # ── 初始化各模块 ─────────────────────────────────────────────────
++    print("[1/4] 连接 ADB...")
++    try:
++        adb = ADBController()
++        print(f"      ✅ ADB 已连接: {adb.device}")
++    except Exception as e:
++        print(f"      ❌ ADB 失败: {e}")
++        return
++
++    print("[2/4] 初始化 Responder（后台预热 EasyOCR）...")
++    responder = Responder(app_config=cfg, adb=adb)
++
++    print("[3/4] 初始化销售策略引擎...")
++    strategy = SalesStrategy(app_config=cfg, silence_timeout=20)
++
++    last_reply_time = [0.0]
++    # 策略6：上下文记忆窗口，保留最近 5 句完整话，提供给大模型更丰满的前情提要
++    recent_sentences = deque(maxlen=5)
++
++    def on_stage_change(new_stage):
++        print()
++        print(f"  🔄 销售阶段跃迁 → [{new_stage}]")
++        print()
++
++    strategy.on_stage_change = on_stage_change
++
++    def try_send_reply(stage, context_list):
++        """后台线程：根据当前阶段生成并发送一条弹幕"""
++        context = " ".join(context_list) if context_list else "直播间互动"
++        print()
++        print(f"  💬 触发发弹幕 | 阶段: {stage} | 主播最近说: {context[:50]}...")
++
++        # 用主播说的话作为「弹幕内容」，让 LLM 以粉丝视角做呼应
++        reply = responder.generate_reply(
++            username=BOT_TARGET_USER,
++            message=context,
++            sales_stage=stage,
++        )
++        if not reply:
++            print("  ⚠️  LLM 无输出，跳过")
++            return
++
++        print(f"  🤖 LLM 话术: {reply}")
++
++        # 将 stage 传递给底层发送逻辑（解决 P1）
++        result = responder.send_reply(reply, sales_stage=stage)
++        if result:
++            print(f"  ✅ 弹幕发送成功！")
++        else:
++            print(f"  ❌ 弹幕发送失败")
++        print()
++
++    def on_speech(text: str):
++        stage = strategy.get_current_stage()
++        print(f"  🎙 [{stage}] 主播说: {text}")
++
++        # 策略6应用：保存完整句子到环形缓冲区
++        if text.strip():
++            recent_sentences.append(text.strip())
++
++        # 更新销售阶段
++        strategy.update_from_asr(text)
++
++        # P2/P3 修复：提前拦截冷却，只有满足冷却条件才向 LLM 发请求并启动线程
++        now = time.time()
++        # 尝试读取底层的冷却配置，如果没有则用 REPLY_INTERVAL （默认 15s）
++        from core.responder import _STAGE_COOLDOWN_MAP
++        cooldown = _STAGE_COOLDOWN_MAP.get(stage, REPLY_INTERVAL)
++        
++        if now - last_reply_time[0] >= cooldown:
++            last_reply_time[0] = now
++            # 在后台线程尝试发弹幕（避免阻塞 ASR 推断及后续音频收集）
++            threading.Thread(target=try_send_reply, args=(stage, list(recent_sentences)), daemon=True).start()
++
++    print("[4/4] 启动音频采集 + FunASR 识别...")
++    print("      （使用 ScreenCaptureKit 直接采集 macOS 系统音频，无需声卡/麦克风）")
++    print()
++
++    try:
++        # ScreenCaptureKit 引擎：通过 SystemAudioDump 二进制采集系统音频
++        audio = AudioListener(force_engine="sck")
++        audio.start_listening(callback=on_speech)
++        print("✅ 全链路启动完成，正在监听直播声音...\n")
++
++        while True:
++            strategy.check_silence_timeout()
++            time.sleep(1)
++
++    except KeyboardInterrupt:
++        print()
++        print("用户中止测试。")
++        audio.stop_listening()
++        print(f"最终阶段: {strategy.get_current_stage()}")
++
++if __name__ == "__main__":
++    main()
+diff --git a/test_samsung_send.py b/test_samsung_send.py
+new file mode 100644
+index 0000000..bf8163c
+--- /dev/null
++++ b/test_samsung_send.py
+@@ -0,0 +1,33 @@
++import os
++import time
++from core.adb_controller import ADBController
++from core.responder import Responder
++from config.settings import AppConfig
++import easyocr
++
++def test_samsung_send():
++    print("=== 开始真机发送测试 ===")
++    os.environ['ADB_DEVICE'] = 'R5CW22R0Y7V'
++    
++    print("1. 初始化组件...")
++    config = AppConfig.from_env()
++    adb = ADBController()
++    
++    print("2. 预热 OCR...")
++    ocr_reader = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++    
++    print("3. 初始化 Responder...")
++    responder = Responder(app_config=config, adb=adb, ocr_reader=ocr_reader)
++    
++    test_msg = "想买"
++    print(f"4. 尝试发送: {test_msg}")
++    
++    success = responder.send_reply(test_msg)
++    
++    if success:
++        print("✅ 测试通过！")
++    else:
++        print("❌ 测试失败！")
++
++if __name__ == "__main__":
++    test_samsung_send()
+diff --git a/test_strategy.py b/test_strategy.py
+new file mode 100644
+index 0000000..e6c8cef
+--- /dev/null
++++ b/test_strategy.py
+@@ -0,0 +1,90 @@
++import os
++import random
++import time
++import sys
++import logging
++
++os.environ['PYTHONUNBUFFERED'] = '1'
++
++# 拦截下 EasyOCR 否则会下载很久或挂起
++import sys
++from unittest.mock import MagicMock
++sys.modules['easyocr'] = MagicMock()
++
++from config.settings import AppConfig
++from core.responder import Responder
++from utils.logger import setup_logger
++
++logger = setup_logger("core.responder")
++logger.setLevel(logging.INFO)
++
++# 为了测试快一点，固定部分配置
++cfg = AppConfig.from_env()
++
++class DummyADB:
++    def is_alive(self): return True
++    def press_back(self): pass
++    def screenshot(self): return None
++    def tap(self, x, y): pass
++    def input_text(self, text): return True
++
++print("=== 初始化打桩测试环境 ===")
++resp = Responder(app_config=cfg, adb=DummyADB(), ocr_reader=MagicMock())
++resp._last_reply_time = 0
++
++print("\n" + "#"*60)
++print("【场景 A】全部AI拟人策略关闭状态 (纯机器模式)")
++print("#"*60)
++resp._strategy_switches = {
++    "cmd_echo": False, "emotion_follow": False, "screen_aware": False,
++    "typo_humanize": False, "silence_skip": False, "dedup_memory": False, "jitter_delay": False
++}
++print("\n>>> 情境 1: 主播喊 '想要的家人们把1扣在公屏上'")
++r1 = resp.generate_reply("User", "想要的家人们把1扣在公屏上", sales_stage="HOOK_RETENTION")
++print(f"最终输出弹幕: {r1}")
++
++print("\n>>> 情境 2: 连续发送同样的内容导致重复")
++print("尝试发第一句...")
++resp.send_reply(r1, "HOOK_RETENTION")
++resp._last_reply_time = 0 # 重置冷却
++print("不小心又想发同样的一句...")
++resp.send_reply(r1, "HOOK_RETENTION") # 策略全关，这里会成功发出去！
++
++
++print("\n\n" + "#"*60)
++print("【场景 B】局部开启特色策略 (真实拟人模式)")
++print("#"*60)
++
++print("\n>>> 追加开启【策略7: 指令直通 (cmd_echo)】")
++resp._strategy_switches["cmd_echo"] = True
++print("主播再次喊 '把1扣在公屏上'")
++r2 = resp.generate_reply("User", "把1扣在公屏上", sales_stage="HOOK_RETENTION")
++print(f"最终输出弹幕: {r2}")
++
++print("\n>>> 追加开启【策略3: 记忆拦截查重 (dedup_memory)】")
++resp._strategy_switches["dedup_memory"] = True
++resp._last_reply_time = 0
++r3 = "这衣服真好看"
++print(f"尝试发送第一句: '{r3}'")
++resp.send_reply(r3, "VISUAL_PROOF")
++resp._last_reply_time = 0
++r4 = "这衣服真好看啊！"
++print(f"尝试发送极其相似的第二句: '{r4}'")
++resp.send_reply(r4, "VISUAL_PROOF") 
++
++
++print("\n>>> 追加开启【策略2: 沉默跳过机制 (silence_skip)】")
++resp._strategy_switches["silence_skip"] = True
++resp._last_reply_time = 0
++print(f"假装大模型想发一句: '刚好需要这个'")
++resp.send_reply("刚好需要这个", "HOOK_RETENTION") 
++
++print("\n>>> 追加开启【策略5: 仿生打字微扰 (typo_humanize)】")
++resp._strategy_switches["typo_humanize"] = True
++base_text = "确实很划算。"
++print(f"大模型想发出严谨冷冰冰的句子 '{base_text}'，随机微扰3次结果：")
++for i in range(3):
++    out = resp._humanize(base_text)
++    print(f"微扰方案 {i+1}: {out}")
++
++print("\n测试执行完毕。")
+diff --git a/test_strategy2.py b/test_strategy2.py
+new file mode 100644
+index 0000000..285e886
+--- /dev/null
++++ b/test_strategy2.py
+@@ -0,0 +1,96 @@
++import os
++import random
++import time
++import sys
++import logging
++
++os.environ['PYTHONUNBUFFERED'] = '1'
++
++import sys
++from unittest.mock import MagicMock
++sys.modules['easyocr'] = MagicMock()
++
++from config.settings import AppConfig
++from core.responder import Responder
++from utils.logger import setup_logger
++
++logger = setup_logger("core.responder")
++logger.setLevel(logging.INFO)
++
++cfg = AppConfig.from_env()
++
++class DummyADB:
++    def is_alive(self): return True
++    def press_back(self): pass
++    def screenshot(self): return None
++    def tap(self, x, y): pass
++    def input_text(self, text): return True
++
++# 拦截底层 _do_send 防止真 sleep 测试太慢
++def fake_do_send(self, reply_text):
++    return True
++
++Responder._do_send = fake_do_send
++
++resp = Responder(app_config=cfg, adb=DummyADB(), ocr_reader=MagicMock())
++
++print("\n" + "="*70)
++print("【场景 A】原生/全关模式：完全关闭所有特色拟人功能")
++print("="*70)
++resp._strategy_switches = {
++    "cmd_echo": False, "emotion_follow": False, "screen_aware": False,
++    "typo_humanize": False, "silence_skip": False, "dedup_memory": False, "jitter_delay": False
++}
++
++print("\n1. 遇到主播大喊 '想要的扣1'")
++r1 = resp.generate_reply("User", "想要的扣1", sales_stage="HOOK_RETENTION")
++print(f"大模型慢悠悠回复了: '{r1}'")
++resp.send_reply(r1, "HOOK_RETENTION")
++
++print("\n2. 我们尝试连续发 '这衣服真好看' (因为关闭了去重，所以肯定能发出去)")
++resp._last_reply_time = 0
++resp.send_reply("这衣服真好看", "HOOK_RETENTION")
++resp._last_reply_time = 0
++resp.send_reply("这衣服真好看", "HOOK_RETENTION")
++
++
++print("\n\n" + "="*70)
++print("【场景 B】局部特征开启模式：展示各个模块的独立生命力")
++print("="*70)
++
++print("\n>>> 开启特征 1：【雷霆直通 (cmd_echo=True)】")
++resp._strategy_switches["cmd_echo"] = True
++r2 = resp.generate_reply("User", "想要的扣1", sales_stage="HOOK_RETENTION")
++print(f"系统不经过模型，闪电回复扣字: '{r2}'")
++
++print("\n>>> 开启特征 2：【记忆查重 (dedup_memory=True)】")
++resp._strategy_switches["dedup_memory"] = True
++resp._last_reply_time = 0
++print("刚发完一句 '这衣服真好看看着很高级'")
++resp.send_reply("这衣服真好看看着很高级", "HOOK_RETENTION")
++resp._last_reply_time = 0
++print("系统再次试图发极度相似的话 '这衣服真好看呀很高级！'")
++success = resp.send_reply("这衣服真好看呀很高级！", "HOOK_RETENTION")
++print(f"-> 拦截结果有效性: {not success}")
++
++
++print("\n>>> 开启特征 3：【强行打字微扰 (typo_humanize=True) 测试10次】")
++resp._strategy_switches["typo_humanize"] = True
++base_str = "性价比确实高。"
++# 强制覆盖内部的 random 生成让他 100% 能走到人化分支
++old_rand = random.random
++random.random = lambda: 0.1 # 绝对触发 < 0.15 的逻辑
++print("原本工整的机器口吻: '%s'" % base_str)
++for i in range(3):
++    print(f"拟人微扰版 {i+1}: {resp._humanize(base_str)}")
++random.random = old_rand # 恢复
++
++print("\n>>> 开启特征 4：【沉默机制 (silence_skip=True) 高压重估】")
++resp._strategy_switches["silence_skip"] = True
++# 我们暴力调100%静音
++from core.responder import _STAGE_SKIP_PROB
++_STAGE_SKIP_PROB["HOOK_RETENTION"] = 1.0 
++resp._last_reply_time = 0
++print(f"模拟发一条：'不错'")
++resp.send_reply("不错", "HOOK_RETENTION")
++
+diff --git a/test_toggles_compression.py b/test_toggles_compression.py
+new file mode 100644
+index 0000000..bd98d0b
+--- /dev/null
++++ b/test_toggles_compression.py
+@@ -0,0 +1,109 @@
++import os
++import time
++import requests
++import threading
++
++strategies = [
++    "cmd_echo",
++    "jitter_delay",
++    "silence_skip",
++    "dedup_memory",
++    "emotion_follow",
++    "typo_humanize",
++    "screen_aware"
++]
++
++# 高压测试语料，模拟直播间的复杂情况
++test_corpus = [
++    "想要的家人们把1扣在公屏上",
++    "太贵了吧",
++    "这个发什么快递",
++    "这衣服真的好好看",
++    "这衣服真的好好看", # 故意重复触发去重
++    "大家再给主播点点赞",
++    "家人们这波送福利，想要的打2",
++    "有没有运费险",
++    "多久能到货",
++    "质量好不好",
++    "这几天发货呀"
++]
++
++print("\n" + "#"*50)
++print("🚀 开始执行 7 轮策略枚举自动化测试（高压提速版）")
++print("#"*50)
++
++for idx, target_strategy in enumerate(strategies):
++    print(f"\n=======================================================")
++    print(f"► 轮次 {idx+1}/{len(strategies)}: 仅关闭 【{target_strategy}】，其余6个全开")
++    print(f"=======================================================")
++    
++    payload_strategies = {s: True for s in strategies}
++    payload_strategies[target_strategy] = False
++    
++    payload = {
++        "adb_device": "127.0.0.1:16384",
++        "bot_nickname": "自检测试",
++        "bot_persona": "热心买家",
++        "product_info": "毛衣大衣",
++        "reply_cooldown": 2, # 为了高压测试，冷却缩短为2秒
++        "strategies": payload_strategies
++    }
++    
++    try:
++        r_stop = requests.post("http://127.0.0.1:8080/api/stop")
++        time.sleep(1)
++        
++        r_start = requests.post("http://127.0.0.1:8080/api/start", json=payload)
++        if "ok" not in r_start.json():
++            print(f"❌ 启动失败: {r_start.json()}")
++            continue
++    except Exception as e:
++        print(f"❌ 网络调用异常: {e}")
++        break
++
++    print("✅ 引擎启动成功，开始高频注入模拟直播间语音流（相当于3分钟互动量）...")
++    time.sleep(3) # 等待引擎完全初始化
++    
++    import sys
++    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++    from web.app import _sales_strategy, _recent_sentences, _bot_running, last_reply_time, socketio, _responder
++    
++    if not _bot_running:
++        print("⚠️ 引擎未在运行，跳过！")
++        continue
++
++    # 手工把冷却从配置里拉下来
++    _responder.config.REPLY_COOLDOWN = 2
++
++    sent_count = 0
++    # 模拟 AudioListener 喂数据
++    for sentence in test_corpus:
++        if not _bot_running: break
++        print(f"[🎤 虚拟麦克风] 捕捉到主播说: {sentence}")
++        
++        # 模仿 app.py 里面的 handle_audio 逻辑
++        stage = _sales_strategy.get_current_stage()
++        _recent_sentences.append(sentence)
++        _sales_strategy.update_from_asr(sentence)
++        
++        # 强制忽略原本 app.py 里的冷却控制，直接调用 try_send_reply 以验证 _responder 的内置锁与拦截
++        try:
++            # 等同于 app.py 里的 try_send_reply
++            reply = _responder.generate_reply(
++                username="User",
++                message=" ".join(_recent_sentences),
++                sales_stage=stage,
++            )
++            if reply:
++                res = _responder.send_reply(reply, sales_stage=stage)
++                if res: sent_count += 1
++        except Exception as e:
++            print(f"发弹幕出错: {e}")
++            
++        time.sleep(1.5) # 每个句子间歇1.5秒
++
++    print(f"🏁 轮次 {idx+1} 测试结束，本轮成功最终破壁发出的弹幕数: {sent_count}")
++    requests.post("http://127.0.0.1:8080/api/stop")
++    time.sleep(2)
++
++print("\n🎉 全部 7 轮策略排列组合高压测试验证完毕！此期间后台服务并未崩溃。")
+diff --git a/test_ui_strategies_real.py b/test_ui_strategies_real.py
+new file mode 100644
+index 0000000..6bacfb8
+--- /dev/null
++++ b/test_ui_strategies_real.py
+@@ -0,0 +1,82 @@
++import os
++import time
++import logging
++from config.settings import AppConfig
++from core.responder import Responder
++from core.adb_controller import ADBController
++from utils.logger import setup_logger
++
++logger = setup_logger("core.responder")
++logger.setLevel(logging.INFO)
++
++cfg = AppConfig.from_env()
++
++print("====================================")
++print("正在连接并初始化模拟器(ADB)... 请确保停留在微信视频号直播间")
++print("====================================")
++try:
++    adb = ADBController(cfg)
++    if not adb.is_alive():
++        print("❌ 模拟器连接失败，请检查 ADB_DEVICE 配置！")
++        exit(1)
++except Exception as e:
++    print(f"❌ 初始化 ADB 异常: {e}")
++    exit(1)
++
++# 初始化 Responder
++import easyocr
++print("正在加载 EasyOCR 用于屏幕找图，请稍候...")
++ocr = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++resp = Responder(app_config=cfg, adb=adb, ocr_reader=ocr)
++
++print("\n\n" + ">"*40)
++print("实操 1：【全关模式】 (大模型标准回复，不被任何拟人逻辑干预)")
++resp._strategy_switches = {
++    "cmd_echo": False, "emotion_follow": False, "screen_aware": False,
++    "typo_humanize": False, "silence_skip": False, "dedup_memory": False, "jitter_delay": False
++}
++resp._last_reply_time = 0
++
++print("收到指令 '想要的扣1'...")
++text1 = resp.generate_reply("User", "想要的家人们扣1！", sales_stage="HOOK_RETENTION")
++print(f"-> 准备发送: 【{text1}】")
++resp.send_reply(text1)
++
++print("\n正在冷却 5 秒钟...")
++time.sleep(5)
++
++
++print("\n\n" + ">"*40)
++print("实操 2：开启【⚡ 指令直通 (cmd_echo)】")
++resp._strategy_switches["cmd_echo"] = True
++resp._last_reply_time = 0
++
++print("收到指令 '这波送福利，想要的打6'...")
++text2 = resp.generate_reply("User", "想要的打6", sales_stage="HOOK_RETENTION")
++print(f"-> 不调大模型，正则闪电捕获，准备发送: 【{text2}】")
++resp.send_reply(text2)
++
++print("\n正在冷却 5 秒钟...")
++time.sleep(5)
++
++
++print("\n\n" + ">"*40)
++print("实操 3：叠加开启【⌨️ 仿生打字微扰 (typo_humanize)】")
++resp._strategy_switches["typo_humanize"] = True
++resp._last_reply_time = 0
++
++base_text = "确实很划算。"
++import random
++old_rand = random.random
++random.random = lambda: 0.1  # 强制 100% 触发微扰
++text3 = resp._humanize(base_text)
++random.random = old_rand
++
++print(f"-> 大模型本想发严谨定式的【{base_text}】")
++print(f"-> 微扰系统介入后，准备发送变形体: 【{text3}】")
++resp.send_reply(text3)
++
++
++print("\n\n" + "="*50)
++print("实操演示结束！请在模拟器上查看是不是连续发出了上述3句弹幕日志！")
++print("==================================================")
+diff --git "a/test_\345\234\272\346\231\257/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.0/core/responder.py" "b/test_\345\234\272\346\231\257/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.0/core/responder.py"
+new file mode 100644
+index 0000000..726dac4
+--- /dev/null
++++ "b/test_\345\234\272\346\231\257/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.0/core/responder.py"
+@@ -0,0 +1,288 @@
++"""
++responder.py — 基于 ADB + LLM 的微信视频号直播弹幕智能回复
++
++发送流程（带验证）：
++  1. OCR 定位「聊一聊」 → 点击 → 截图验证输入框弹出
++  2. UIA2 剪贴板粘贴中文 → 检查返回值
++  3. OCR 定位「发送」 → 点击 → 截图验证输入框消失
++  OCR 定位失败时降级到配置的固定坐标
++  失败自动重试 1 次
++"""
++import os
++import time
++
++import easyocr
++import numpy as np
++from openai import OpenAI
++
++from config.settings import config
++from core.adb_controller import ADBController
++from utils.logger import setup_logger
++
++logger = setup_logger(__name__)
++
++# 截图比较时取屏幕底部 1/5 区域，键盘弹出/消失会导致该区域大幅变化
++_BOTTOM_RATIO = 0.2
++# 像素变化阈值：底部区域平均像素差 > 此值 → 认为界面发生了变化
++_PIXEL_DIFF_THRESHOLD = 15
++
++
++def _screen_changed(img_before, img_after, region_ratio=_BOTTOM_RATIO) -> bool:
++  """
++  比较两张截图的底部区域，判断界面是否发生了明显变化
++
++  键盘弹出/消失、输入框出现/消失都会导致底部大面积像素变化
++  """
++  if img_before is None or img_after is None:
++    return False
++  try:
++    arr1 = np.array(img_before)
++    arr2 = np.array(img_after)
++    # 取底部区域
++    h = arr1.shape[0]
++    y_start = int(h * (1 - region_ratio))
++    crop1 = arr1[y_start:, :, :3].astype(float)
++    crop2 = arr2[y_start:, :, :3].astype(float)
++    # 尺寸不一致时跳过比较
++    if crop1.shape != crop2.shape:
++      return False
++    diff = np.mean(np.abs(crop1 - crop2))
++    logger.debug("底部区域像素差: %.1f (阈值 %d)", diff, _PIXEL_DIFF_THRESHOLD)
++    return diff > _PIXEL_DIFF_THRESHOLD
++  except Exception as e:
++    logger.debug("截图比较异常: %s", e)
++    return False
++
++
++class Responder:
++  """基于 ADB + LLM 的直播间智能弹幕回复"""
++
++  def __init__(self, adb=None, ocr_reader=None):
++    self.llm_key = config.LLM_API_KEY
++    self.llm_base = config.LLM_API_BASE
++    self.llm_model = config.LLM_MODEL
++    self.persona = os.getenv(
++      "BOT_PERSONA",
++      "你是一个视频号直播间的热心粉丝买家，经常在直播间烘托气氛。"
++      "你的回复要非常口语化、接地气，字数不要超过15个字。"
++      "不要带有AI助手的特征。别人问价格你就说左下角，别人说好不好看你就往死里夸。"
++    )
++    self.cooldown = config.REPLY_COOLDOWN
++    self._last_reply_time = 0.0
++    self.adb = adb or ADBController()
++
++    # OCR reader（与 DanmuListener 共享同一个实例避免重复加载模型）
++    self._ocr = ocr_reader
++
++    # 降级用固定坐标（OCR 找不到时使用）
++    chat_pos = config.CHAT_BTN_POS.split(",")
++    self._chat_btn_x = int(chat_pos[0])
++    self._chat_btn_y = int(chat_pos[1])
++
++    send_pos = config.SEND_BTN_POS.split(",")
++    self._send_btn_x = int(send_pos[0])
++    self._send_btn_y = int(send_pos[1])
++
++    # 初始化 LLM
++    self.client = None
++    if self.llm_key and self.llm_key != "your_api_key_here":
++      self.client = OpenAI(api_key=self.llm_key, base_url=self.llm_base)
++      logger.info("已启用 LLM 智能回复 [%s]", self.llm_model)
++    else:
++      logger.warning("未配置 LLM API_KEY，使用本地规则引擎。")
++
++  def generate_reply(self, username: str, message: str) -> str:
++    """结合 LLM 人设生成智能回复"""
++    logger.info("收到 [%s]: %s", username, message)
++
++    # 1. LLM 智能回复
++    if self.client:
++      try:
++        response = self.client.chat.completions.create(
++          model=self.llm_model,
++          messages=[
++            {"role": "system", "content": self.persona},
++            {"role": "user",
++             "content": f"直播间用户 '{username}' 说：{message}\n简短回应（不带对方名字）："}
++          ],
++          max_tokens=30,
++          temperature=0.8
++        )
++        reply = response.choices[0].message.content.strip()
++        # 去掉可能的引号包裹
++        reply = reply.strip('"\'""\u2018\u2019')
++        logger.debug("LLM 回复: %s", reply)
++        return reply
++      except Exception as e:
++        logger.error("LLM 调用失败，降级到本地规则: %s", e)
++
++    # 2. 本地规则兜底
++    return self._rule_based_reply(message)
++
++  @staticmethod
++  def _rule_based_reply(message: str) -> str:
++    """锚定式规则引擎（LLM 降级兜底）"""
++    # 1. 犹豫不决型 → 价值验证
++    hesitate = [
++      (["太贵", "贵了", "便宜", "性价比"], "贵有贵的道理 质量真的顶"),
++      (["好用吗", "值不值", "值吗", "划算"], "自用推荐 真的超值"),
++      (["别人家", "别家", "其他家"], "对比过你就知道 品质差很多"),
++    ]
++    # 2. 明确需求型 → 扫清障碍
++    intent = [
++      (["怎么卖", "多少钱", "价格", "几号链接"], "左下角看价格 今天最划算"),
++      (["发什么快递", "快递", "包邮"], "顺丰包邮 下单就发"),
++      (["发货", "什么时候", "多久到"], "拍了就发 一般隔天到"),
++      (["有没有", "有XX", "有黑色", "有白色", "尺码"], "问主播 都有的亲"),
++      (["怎么买", "怎么下单", "在哪买"], "点左下角链接直接拍"),
++    ]
++    # 3. 凑热闹型 → 拉入氛围
++    vibe = [
++      (["好看", "好不好", "怎么样", "漂亮"], "超好看！看看左下角更惊喜"),
++      (["厉害", "666", "牛", "nb"], "绝了🔥 赶紧冲"),
++      (["哈哈", "笑死", "可爱"], "太有趣了 留下来看看"),
++    ]
++    # 4. 质量/正品
++    trust = [
++      (["质量", "正品", "假的"], "放心买 品质杠杠的💯"),
++    ]
++
++    for group in [hesitate, intent, vibe, trust]:
++      for keywords, reply in group:
++        if any(kw in message for kw in keywords):
++          logger.debug("规则匹配: %s", reply)
++          return reply
++
++    # 没匹配就不回，防止暴露
++    return ""
++
++  def _ensure_ocr(self):
++    """惰性初始化 OCR reader（首次调用时才加载模型）"""
++    if self._ocr is None:
++      logger.info("初始化 EasyOCR（仅首次）...")
++      self._ocr = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++    return self._ocr
++
++  def _find_button_pos(self, img, keyword: str) -> tuple | None:
++    """
++    用 OCR 在截图上定位按钮文字的中心坐标
++
++    适配任意分辨率：无论按钮在哪，OCR 都能找到
++    返回 (x, y) 或 None
++    """
++    if img is None:
++      return None
++    try:
++      reader = self._ensure_ocr()
++      arr = np.array(img)
++      results = reader.readtext(arr)
++      for (bbox, text, conf) in results:
++        if conf < 0.3:
++          continue
++        if keyword in text.strip():
++          # bbox 是 4 个角的坐标 [[x1,y1],[x2,y1],[x2,y2],[x1,y2]]
++          xs = [p[0] for p in bbox]
++          ys = [p[1] for p in bbox]
++          cx = int((min(xs) + max(xs)) / 2)
++          cy = int((min(ys) + max(ys)) / 2)
++          logger.debug("OCR 定位 '%s' → (%d, %d)", keyword, cx, cy)
++          return (cx, cy)
++    except Exception as e:
++      logger.debug("OCR 定位 '%s' 失败: %s", keyword, e)
++    return None
++
++  def _do_send(self, reply_text: str) -> bool:
++    """
++    单次发送尝试，带每步验证
++
++    优先通过 OCR 动态定位按钮（适配任意分辨率）
++    OCR 定位失败时降级到配置的固定坐标
++    """
++    # 步骤 1: 截图保存基准
++    img_before = self.adb.screenshot()
++
++    # 步骤 2: 点击「聊一聊」— OCR 定位优先，失败降级到坐标
++    chat_pos = self._find_button_pos(img_before, "聊一聊")
++    if chat_pos:
++      self.adb.tap(chat_pos[0], chat_pos[1])
++    else:
++      logger.debug("OCR 未找到「聊一聊」，降级到坐标 (%d,%d)",
++                   self._chat_btn_x, self._chat_btn_y)
++      self.adb.tap(self._chat_btn_x, self._chat_btn_y)
++    time.sleep(1.2)  # 等键盘弹出
++
++    # 步骤 3: 验证输入框是否弹出
++    img_after_chat = self.adb.screenshot()
++    if not _screen_changed(img_before, img_after_chat):
++      logger.warning("⚠️ 点击「聊一聊」后界面无变化，输入框可能未弹出")
++      return False
++
++    # 步骤 4: 输入中文内容
++    if not self.adb.input_text(reply_text):
++      logger.warning("⚠️ input_text 返回失败")
++      return False
++    time.sleep(0.5)
++
++    # 步骤 5: 点击「发送」— OCR 定位优先，失败降级到坐标
++    img_with_input = self.adb.screenshot()
++    send_pos = self._find_button_pos(img_with_input, "发送")
++    if send_pos:
++      self.adb.tap(send_pos[0], send_pos[1])
++    else:
++      logger.debug("OCR 未找到「发送」，降级到坐标 (%d,%d)",
++                   self._send_btn_x, self._send_btn_y)
++      self.adb.tap(self._send_btn_x, self._send_btn_y)
++    time.sleep(1.0)
++
++    # 步骤 6: 验证发送后输入框是否消失
++    img_after_send = self.adb.screenshot()
++    if not _screen_changed(img_with_input, img_after_send):
++      logger.warning("⚠️ 点击「发送」后界面无变化，发送可能未生效")
++      return False
++
++    return True
++
++  def send_reply(self, reply_text: str) -> bool:
++    """通过 ADB 在直播间发送弹幕（带验证 + 重试）"""
++    if not reply_text:
++      return False
++
++    # 冷却限速
++    elapsed = time.time() - self._last_reply_time
++    if elapsed < self.cooldown:
++      logger.debug("冷却中，跳过（%.1fs / %ss）", elapsed, self.cooldown)
++      return False
++
++    logger.info("发送弹幕: %s", reply_text)
++
++    # 最多尝试 2 次（初次 + 1 次重试）
++    for attempt in range(2):
++      if attempt > 0:
++        logger.info("重试发送（第 %d 次）...", attempt)
++        # 重试前先 BACK 恢复界面
++        self.adb.press_back()
++        time.sleep(0.8)
++
++      try:
++        if self._do_send(reply_text):
++          self._last_reply_time = time.time()
++          logger.info("✅ 弹幕发送成功（已验证）")
++          return True
++      except Exception as e:
++        logger.error("发送异常: %s", str(e)[:120])
++
++    # 所有尝试均失败
++    logger.error("❌ 弹幕发送失败（已重试），放弃: %s", reply_text[:20])
++    try:
++      self.adb.press_back()
++    except Exception:
++      pass
++    return False
++
++
++if __name__ == '__main__':
++  resp = Responder()
++  test_reply = resp.generate_reply("TestUser", "怎么卖？")
++  print(f"回复: {test_reply}")
++  # result = resp.send_reply(test_reply)
++  # print(f"发送结果: {result}")
+diff --git "a/test_\345\234\272\346\231\257/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.0/main.py" "b/test_\345\234\272\346\231\257/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.0/main.py"
+new file mode 100644
+index 0000000..bfc5a2c
+--- /dev/null
++++ "b/test_\345\234\272\346\231\257/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.0/main.py"
+@@ -0,0 +1,44 @@
++import sys
++
++import easyocr
++
++from utils.logger import setup_logger
++from core.adb_controller import ADBController
++from core.listener import DanmuListener
++from core.responder import Responder
++
++logger = setup_logger(__name__)
++
++
++def main():
++    logger.info("启动视频号直播间场控机器人 v2.0 (OCR 模式)...")
++
++    # 共享 ADBController 实例，避免创建多个 ADB 连接
++    adb = ADBController()
++
++    # 共享 EasyOCR 实例，listener 和 responder 共用（避免加载两次模型）
++    logger.info("初始化 EasyOCR 模型...")
++    ocr_reader = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++    logger.info("EasyOCR 初始化完成")
++
++    responder = Responder(adb=adb, ocr_reader=ocr_reader)
++    listener = DanmuListener(adb=adb, ocr_reader=ocr_reader)
++
++    def handle_new_danmu(username: str, message: str):
++        """弹幕处理统一回调"""
++        try:
++            reply = responder.generate_reply(username, message)
++            if reply:
++                responder.send_reply(reply)
++        except Exception as e:
++            logger.error("处理弹幕异常: %s", e)
++
++    try:
++        listener.start_listening(callback=handle_new_danmu)
++    except Exception as e:
++        logger.error("机器人运行发生致命异常: %s", e)
++        sys.exit(1)
++
++
++if __name__ == '__main__':
++    main()
+diff --git "a/test_\345\234\272\346\231\257/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.0/web/app.py" "b/test_\345\234\272\346\231\257/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.0/web/app.py"
+new file mode 100644
+index 0000000..f36d0de
+--- /dev/null
++++ "b/test_\345\234\272\346\231\257/\350\247\206\351\242\221\345\217\267\345\234\272\346\216\247\346\234\272\345\231\250\344\272\272v2.0/web/app.py"
+@@ -0,0 +1,253 @@
++"""
++web/app.py — Flask Web GUI 控制面板
++
++提供：截图预览、弹幕区域框选、配置编辑、一键启停、实时日志
++"""
++import base64
++import io
++import json
++import logging
++import os
++import sys
++import threading
++import time
++import webbrowser
++
++from flask import Flask, render_template, request, jsonify
++from flask_socketio import SocketIO
++
++# 确保可以 import 项目模块
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from config.settings import config, Config
++from core.adb_controller import ADBController
++from core.listener import DanmuListener
++from core.responder import Responder
++
++app = Flask(__name__)
++app.config['SECRET_KEY'] = 'wxchannel-bot-secret'
++socketio = SocketIO(app, cors_allowed_origins="*")
++
++# 全局状态
++_bot_thread = None
++_bot_running = False
++_adb = None
++_listener = None
++_responder = None
++
++
++# ==================== WebSocket 日志 Handler ====================
++
++class SocketIOLogHandler(logging.Handler):
++  """将日志推送到前端 WebSocket"""
++  def emit(self, record):
++    try:
++      msg = self.format(record)
++      socketio.emit('log', {
++        'time': time.strftime('%H:%M:%S'),
++        'level': record.levelname,
++        'msg': msg
++      })
++    except Exception:
++      pass
++
++
++# 给所有 core.* logger 挂上 SocketIO handler
++_ws_handler = SocketIOLogHandler()
++_ws_handler.setFormatter(logging.Formatter('%(name)s - %(message)s'))
++for name in ['core.adb_controller', 'core.listener', 'core.responder', '__main__']:
++  logging.getLogger(name).addHandler(_ws_handler)
++
++
++# ==================== 页面路由 ====================
++
++@app.route('/')
++def index():
++  return render_template('index.html')
++
++
++# ==================== API ====================
++
++@app.route('/api/status')
++def api_status():
++  """获取机器人运行状态"""
++  global _adb
++  adb_ok = False
++  if _adb:
++    try:
++      adb_ok = _adb.is_alive()
++    except Exception:
++      pass
++  return jsonify({
++    'running': _bot_running,
++    'adb_connected': adb_ok,
++    'config': {
++      'adb_device': config.ADB_DEVICE,
++      'llm_api_base': config.LLM_API_BASE,
++      'llm_model': config.LLM_MODEL,
++      'bot_nickname': config.BOT_NICKNAME,
++      'reply_cooldown': config.REPLY_COOLDOWN,
++      'danmu_region': config.DANMU_REGION,
++      'chat_btn_pos': config.CHAT_BTN_POS,
++      'send_btn_pos': config.SEND_BTN_POS,
++    }
++  })
++
++
++@app.route('/api/screenshot')
++def api_screenshot():
++  """获取 ADB 截图（base64 PNG）"""
++  global _adb
++  try:
++    if not _adb:
++      _adb = ADBController()
++    img = _adb.screenshot()
++    if img is None:
++      return jsonify({'error': '截图失败'}), 500
++    buf = io.BytesIO()
++    img.save(buf, format='PNG')
++    b64 = base64.b64encode(buf.getvalue()).decode('ascii')
++    return jsonify({
++      'image': b64,
++      'width': img.size[0],
++      'height': img.size[1]
++    })
++  except Exception as e:
++    return jsonify({'error': str(e)}), 500
++
++
++@app.route('/api/config', methods=['POST'])
++def api_save_config():
++  """保存配置到 .env 文件"""
++  data = request.json
++  env_path = os.path.join(
++    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.env'
++  )
++
++  # 读取现有 .env
++  lines = []
++  if os.path.exists(env_path):
++    with open(env_path, 'r', encoding='utf-8') as f:
++      lines = f.readlines()
++
++  # 要更新的键值
++  updates = {}
++  field_map = {
++    'adb_device': 'ADB_DEVICE',
++    'llm_api_key': 'LLM_API_KEY',
++    'llm_api_base': 'LLM_API_BASE',
++    'llm_model': 'LLM_MODEL',
++    'bot_nickname': 'BOT_NICKNAME',
++    'reply_cooldown': 'REPLY_COOLDOWN',
++    'danmu_region': 'DANMU_REGION',
++    'chat_btn_pos': 'CHAT_BTN_POS',
++    'send_btn_pos': 'SEND_BTN_POS',
++  }
++
++  for ui_key, env_key in field_map.items():
++    if ui_key in data and data[ui_key]:
++      updates[env_key] = str(data[ui_key])
++
++  # 更新已有行或追加
++  new_lines = []
++  updated_keys = set()
++  for line in lines:
++    key = line.split('=', 1)[0].strip()
++    if key in updates:
++      new_lines.append(f"{key}={updates[key]}\n")
++      updated_keys.add(key)
++    else:
++      new_lines.append(line)
++
++  # 追加新键
++  for key, val in updates.items():
++    if key not in updated_keys:
++      new_lines.append(f"{key}={val}\n")
++
++  with open(env_path, 'w', encoding='utf-8') as f:
++    f.writelines(new_lines)
++
++  # 重新加载配置
++  from dotenv import load_dotenv
++  load_dotenv(env_path, override=True)
++
++  return jsonify({'ok': True})
++
++
++@app.route('/api/start', methods=['POST'])
++def api_start():
++  """启动机器人"""
++  global _bot_thread, _bot_running, _adb, _listener, _responder
++
++  if _bot_running:
++    return jsonify({'error': '已在运行中'}), 400
++
++  try:
++    _adb = ADBController()
++
++    # 共享 OCR reader（避免 listener 和 responder 各加载一次模型）
++    import easyocr
++    logging.getLogger('__main__').info("初始化 EasyOCR 模型...")
++    _ocr_reader = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++    logging.getLogger('__main__').info("EasyOCR 初始化完成")
++
++    _responder = Responder(adb=_adb, ocr_reader=_ocr_reader)
++    _listener = DanmuListener(adb=_adb, ocr_reader=_ocr_reader)
++
++    def handle_danmu(username, message):
++      try:
++        # 推送到前端
++        socketio.emit('danmu', {
++          'time': time.strftime('%H:%M:%S'),
++          'user': username,
++          'msg': message
++        })
++        reply = _responder.generate_reply(username, message)
++        if reply:
++          socketio.emit('reply', {
++            'time': time.strftime('%H:%M:%S'),
++            'reply': reply
++          })
++          _responder.send_reply(reply)
++      except Exception as e:
++        logging.getLogger('__main__').error("处理弹幕异常: %s", e)
++
++    def run_bot():
++      global _bot_running
++      _bot_running = True
++      socketio.emit('status', {'running': True})
++      try:
++        _listener.start_listening(callback=handle_danmu)
++      except Exception as e:
++        logging.getLogger('__main__').error("机器人异常退出: %s", e)
++      finally:
++        _bot_running = False
++        socketio.emit('status', {'running': False})
++
++    _bot_thread = threading.Thread(target=run_bot, daemon=True)
++    _bot_thread.start()
++
++    return jsonify({'ok': True})
++  except Exception as e:
++    return jsonify({'error': str(e)}), 500
++
++
++@app.route('/api/stop', methods=['POST'])
++def api_stop():
++  """停止机器人"""
++  global _bot_running, _listener
++  if _listener:
++    _listener.stop_listening()
++  _bot_running = False
++  return jsonify({'ok': True})
++
++
++def start_web(port=8080, open_browser=True):
++  """启动 Web 控制面板"""
++  if open_browser:
++    threading.Timer(1.5, lambda: webbrowser.open(f'http://localhost:{port}')).start()
++  socketio.run(app, host='0.0.0.0', port=port, debug=False, allow_unsafe_werkzeug=True)
++
++
++if __name__ == '__main__':
++  start_web()
+diff --git a/tests/test_adb_input.py b/tests/test_adb_input.py
+new file mode 100644
+index 0000000..a224a70
+--- /dev/null
++++ b/tests/test_adb_input.py
+@@ -0,0 +1,57 @@
++import os
++import sys
++import time
++
++# 添加项目根目录到 sys.path
++sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from config.settings import AppConfig
++from core.adb_controller import ADBController
++from core.responder import Responder
++
++def main():
++    TOTAL = 3
++    INTERVAL = 10
++    REPLY_TEXT = "想买"
++
++    print(f"=== 开始场景连发测试: 每{INTERVAL}秒发送1次，共{TOTAL}次 ===")
++    config = AppConfig()
++    
++    try:
++        adb = ADBController(config)
++        print(f"✅ ADB 连接成功, 当前设备: {adb.device}")
++        
++        responder = Responder(app_config=config, adb=adb)
++        
++        old_clip = adb.get_clipboard()
++        print(f"当前真机系统原始剪贴板内容: [{old_clip}]\n")
++        
++        for i in range(1, TOTAL + 1):
++            print(f"--- [第 {i}/{TOTAL} 次发送] 准备发送内容: [{REPLY_TEXT}] ---")
++            responder._last_reply_time = 0
++            responder._sent_history.clear()  # 测试时绕过真实去重策略
++            
++            start_time = time.time()
++            result = responder.send_reply(REPLY_TEXT, sales_stage="默认阶段")
++            cost_time = time.time() - start_time
++            
++            print(f"发送动作结束, 耗时: {cost_time:.2f}秒, 结果: {'✅ 成功' if result else '❌ 失败'}\n")
++            
++            if i < TOTAL:
++                print(f"等待 {INTERVAL} 秒后进行下一次发送...\n")
++                time.sleep(INTERVAL)
++                
++        time.sleep(1) 
++        new_clip = adb.get_clipboard()
++        print("=== 最终环境状态检查 ===")
++        print(f"当前真机系统剪贴板内容: [{new_clip}]")
++        if old_clip == new_clip:
++            print(f"✅ 连发{TOTAL}次后，系统剪贴板依然完美复原，隐写成功！")
++        else:
++            print("⚠️ 剪贴板恢复失败或发生改变。")
++            
++    except Exception as e:
++        print(f"测试出错: {e}")
++
++if __name__ == "__main__":
++    main()
+diff --git a/web/app.py b/web/app.py
+new file mode 100644
+index 0000000..a2bcc63
+--- /dev/null
++++ b/web/app.py
+@@ -0,0 +1,706 @@
++"""
++web/app.py — Flask Web GUI 控制面板 v2.0
++
++提供：
++- 设备自动检测（ADB / 系统 / 音频）
++- 直播间配置（人设 / 商品 / 冷却）
++- 7 个拟人化策略开关
++- 实时日志 WebSocket 推送
++- 一键启停
++"""
++import base64
++import io
++import json
++import logging
++import os
++import platform
++import sys
++import threading
++import time
++import webbrowser
++from collections import deque
++
++from flask import Flask, render_template, request, jsonify
++from flask_socketio import SocketIO
++
++# 确保可以 import 项目模块
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from config.settings import AppConfig
++from core.adb_controller import ADBController
++from core.responder import Responder, _STAGE_COOLDOWN_MAP, _STAGE_SKIP_PROB
++from core.audio_listener import AudioListener
++from core.sales_strategy import SalesStrategy
++
++if getattr(sys, 'frozen', False):
++    # PyInstaller EXE 环境
++    template_folder = os.path.join(sys._MEIPASS, 'web', 'templates')
++    static_folder = os.path.join(sys._MEIPASS, 'web', 'static')
++    app = Flask(__name__, template_folder=template_folder, static_folder=static_folder)
++else:
++    # 源码运行环境
++    app = Flask(__name__)
++
++app.config['SECRET_KEY'] = 'wxchannel-bot-secret'
++socketio = SocketIO(app, cors_allowed_origins="*")
++
++# ==================== 全局状态 ====================
++_app_config = AppConfig.from_env()
++_bot_thread = None
++_bot_running = False
++_bot_start_time = 0  # 启动时间戳，计算运行时长
++_adb = None
++_responder = None
++_audio_listener = None
++_scrcpy_proc = None  # scrcpy 音频转发进程（真机场景）
++_sales_strategy = None
++
++# 断线自动重连全局状态（仅真机有效）
++_waiting_for_reconnect = False
++_bot_start_kwargs = {}
++_reconnect_target_device = ""
++
++# 策略开关：读取环境变量中的配置（若有），提供给前端，用户可以 toggle
++_strategy_switches = {
++  "cmd_echo": os.getenv("ST_CMD_ECHO", "true").lower() == "true",
++  "jitter_delay": os.getenv("ST_JITTER_DELAY", "true").lower() == "true",
++  "silence_skip": os.getenv("ST_SILENCE_SKIP", "true").lower() == "true",
++  "dedup_memory": os.getenv("ST_DEDUP_MEMORY", "true").lower() == "true",
++  "emotion_follow": os.getenv("ST_EMOTION_FOLLOW", "true").lower() == "true",
++  "typo_humanize": os.getenv("ST_TYPO_HUMANIZE", "true").lower() == "true",
++  "screen_aware": os.getenv("ST_SCREEN_AWARE", "true").lower() == "true",
++}
++
++# 上下文记忆缓冲区（策略6，与 test_5 中一致）
++_recent_sentences = deque(maxlen=5)
++
++
++# ==================== WebSocket 日志 Handler ====================
++
++class SocketIOLogHandler(logging.Handler):
++  """将日志推送到前端 WebSocket，并根据内容附加类型标签"""
++  def emit(self, record):
++    try:
++      msg = self.format(record)
++      # 自动标记日志类型供前端着色
++      log_type = "info"
++      if "发送弹幕" in msg or "弹幕发送成功" in msg:
++        log_type = "send"
++      elif "沉默跳过" in msg:
++        log_type = "silence"
++      elif "拦截极度相似" in msg:
++        log_type = "dedup"
++      elif "命中指令直通" in msg:
++        log_type = "cmd"
++      elif "失败" in msg or "ERROR" in record.levelname:
++        log_type = "error"
++      elif "收到" in msg and "主播" in msg:
++        log_type = "asr"
++
++      socketio.emit('log', {
++        'time': time.strftime('%H:%M:%S'),
++        'level': record.levelname,
++        'type': log_type,
++        'msg': msg
++      })
++    except Exception:
++      pass
++
++
++# 给所有 core.* logger 挂上 SocketIO handler + 确保 StreamHandler（终端输出）和 INFO 级别
++_ws_handler = SocketIOLogHandler()
++_ws_handler.setFormatter(logging.Formatter('%(message)s'))
++_log_fmt = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
++for name in ['core.adb_controller', 'core.responder', 'core.audio_listener',
++             'core.sales_strategy', '__main__']:
++  _logger = logging.getLogger(name)
++  _logger.addHandler(_ws_handler)
++  # 确保有 StreamHandler（终端/文件输出），避免日志只推 WebSocket 而终端看不到
++  if not any(isinstance(h, logging.StreamHandler) and not isinstance(h, SocketIOLogHandler) for h in _logger.handlers):
++    _sh = logging.StreamHandler()
++    _sh.setFormatter(_log_fmt)
++    _logger.addHandler(_sh)
++  _logger.setLevel(logging.INFO)
++
++
++# ==================== 心跳 + ADB 存活检测线程 ====================
++
++def _heartbeat_loop():
++  """每 5 秒向前端推送心跳，包含运行状态、ADB 存活、运行时长"""
++  while True:
++    time.sleep(5)
++    try:
++      adb_alive = False
++      if _adb:
++        try:
++          adb_alive = _adb.is_alive()
++        except Exception:
++          pass
++
++      uptime = int(time.time() - _bot_start_time) if _bot_running and _bot_start_time else 0
++
++      socketio.emit('heartbeat', {
++        'running': _bot_running,
++        'adb_alive': adb_alive,
++        'uptime': uptime,
++        'time': time.strftime('%H:%M:%S'),
++        'strategies': _strategy_switches.copy()
++      })
++
++      # 物理真机：ADB 掉线时发送专门事件并自动保护
++      if _bot_running and not adb_alive and _adb and getattr(_adb, 'is_physical_device', False):
++        global _waiting_for_reconnect, _reconnect_target_device
++        logging.getLogger('__main__').warning("物理设备断开连接，进入自动挂起保护模式...")
++        _reconnect_target_device = _adb.device
++        _waiting_for_reconnect = True
++        _api_stop_internal()
++        socketio.emit('adb_lost', {
++          'time': time.strftime('%H:%M:%S'),
++          'msg': '物理设备数据线已断开，进入自动挂机保护中...'
++        })
++      # 模拟器：ADB 掉线时仅警告
++      elif _bot_running and not adb_alive:
++        socketio.emit('adb_lost', {
++          'time': time.strftime('%H:%M:%S'),
++          'msg': 'ADB 连接已断开，请检查模拟器状态'
++        })
++        
++      # 物理真机自动恢复检测
++      if not _bot_running and _waiting_for_reconnect and _reconnect_target_device:
++        try:
++          import subprocess
++          out = subprocess.check_output(['adb', 'devices'], timeout=3).decode()
++          if _reconnect_target_device in out and 'device' in out.split(_reconnect_target_device)[1].split('\n')[0]:
++            logging.getLogger('__main__').info("🚀 检测到物理设备重新连接，正在自动恢复运行...")
++            _waiting_for_reconnect = False
++            _api_start_internal(_bot_start_kwargs)
++        except Exception:
++          pass
++    except Exception:
++      pass
++
++_heartbeat_thread = threading.Thread(target=_heartbeat_loop, daemon=True, name="Heartbeat")
++_heartbeat_thread.start()
++
++
++# ==================== 页面路由 ====================
++
++@app.route('/')
++def index():
++  return render_template('index.html')
++
++
++# WebSocket 连接时立即推送当前状态（解决页面刷新后状态丢失）
++@socketio.on('connect')
++def handle_ws_connect():
++  socketio.emit('status', {'running': _bot_running})
++  if _bot_running and _sales_strategy:
++    try:
++      socketio.emit('stage', {
++        'time': time.strftime('%H:%M:%S'),
++        'stage': _sales_strategy.get_current_stage()
++      })
++    except Exception:
++      pass
++
++
++# ==================== 自动检测 API ====================
++
++@app.route('/api/detect', methods=['GET'])
++def api_detect():
++  """一次性自动检测所有环境信息"""
++  result = {
++    'os': platform.system(),
++    'os_display': 'macOS' if platform.system() == 'Darwin' else 'Windows',
++    'adb_device': None,
++    'adb_ok': False,
++    'audio_engine': 'sck' if platform.system() == 'Darwin' else 'wasapi',
++    'bot_nickname': _app_config.BOT_NICKNAME or '',
++    'bot_persona': _app_config.BOT_PERSONA or '',
++    'product_info': _app_config.PRODUCT_INFO or '',
++    'reply_cooldown': _app_config.REPLY_COOLDOWN,
++    'guaranteed_reply_mins': _app_config.GUARANTEED_REPLY_MINS,
++    'strategies': _strategy_switches.copy(),
++    'running': _bot_running,  # 关键：告知前端当前是否在运行
++  }
++
++  # ADB 自动检测
++  try:
++    all_devices = ADBController.get_all_online_devices()
++    device = ADBController.auto_detect_device(preferred_device=_app_config.ADB_DEVICE)
++    if device:
++      result['adb_device'] = device
++      result['adb_ok'] = True
++    result['adb_devices'] = all_devices
++  except Exception:
++    pass
++
++  return jsonify(result)
++
++
++@app.route('/api/screenshot')
++def api_screenshot():
++  """获取 ADB 截图（base64 PNG）"""
++  global _adb
++  try:
++    if not _adb:
++      _adb = ADBController(config=_app_config)
++    img = _adb.screenshot()
++    if img is None:
++      return jsonify({'error': '截图失败'}), 500
++    buf = io.BytesIO()
++    img.save(buf, format='PNG')
++    b64 = base64.b64encode(buf.getvalue()).decode('ascii')
++    return jsonify({
++      'image': b64,
++      'width': img.size[0],
++      'height': img.size[1]
++    })
++  except Exception as e:
++    return jsonify({'error': str(e)}), 500
++
++
++# ==================== 配置保存 API ====================
++
++def _update_env_file(key, value):
++  """辅助函数：将配置持久化写入 .env 文件"""
++  env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.env')
++  try:
++    lines = []
++    if os.path.exists(env_path):
++      with open(env_path, 'r', encoding='utf-8') as f:
++        lines = f.readlines()
++        
++    key_prefix = f"{key}="
++    found = False
++    for i, line in enumerate(lines):
++      if line.strip().startswith(key_prefix):
++        # 如果原来的值没引号，且新值有各种特殊字符，用单引号包裹比较安全
++        lines[i] = f"{key}='{value}'\n"
++        found = True
++        break
++        
++    if not found:
++      lines.append(f"{key}='{value}'\n")
++      
++    with open(env_path, 'w', encoding='utf-8') as f:
++      f.writelines(lines)
++  except Exception as e:
++    logging.getLogger('__main__').error("写入 .env 失败: %s", e)
++
++@app.route('/api/config', methods=['POST'])
++def api_save_config():
++  """保存用户可配置项（隐藏 LLM/ASR 密钥）并持久化到 .env"""
++  data = request.json
++
++  # 只允许用户修改这些字段（LLM_API_KEY 等不暴露）
++  allowed_fields = {
++    'bot_nickname': 'BOT_NICKNAME',
++    'bot_persona': 'BOT_PERSONA',
++    'product_info': 'PRODUCT_INFO',
++    'reply_cooldown': 'REPLY_COOLDOWN',
++    'guaranteed_reply_mins': 'GUARANTEED_REPLY_MINS',
++    'adb_device': 'ADB_DEVICE',
++  }
++
++  for ui_key, env_key in allowed_fields.items():
++    if ui_key in data and data[ui_key] is not None:
++      val = data[ui_key]
++      if env_key in ('REPLY_COOLDOWN', 'GUARANTEED_REPLY_MINS'):
++        val = int(val)
++      # 1. 内存更新
++      setattr(_app_config, env_key, val)
++      # 2. 持久化到磁盘（转回字符串）
++      _update_env_file(env_key, str(val).replace("'", "\\'"))
++
++  # 保存策略开关
++  if 'strategies' in data:
++    for k, v in data['strategies'].items():
++      if k in _strategy_switches:
++        _strategy_switches[k] = bool(v)
++        env_key = f"ST_{k.upper()}"
++        _update_env_file(env_key, "true" if v else "false")
++
++  return jsonify({'ok': True})
++
++
++# ==================== 启动 / 停止 ====================
++
++@app.route('/api/start', methods=['POST'])
++def api_start():
++  """启动机器人"""
++  global _bot_running, _waiting_for_reconnect, _bot_start_kwargs
++
++  if _bot_running:
++    return jsonify({'error': '已在运行中'}), 400
++
++  _waiting_for_reconnect = False # 用户手动点击启动，清除挂起状态
++  data = request.json or {}
++  _bot_start_kwargs = data
++
++  try:
++    _api_start_internal(data)
++    return jsonify({'ok': True})
++  except Exception as e:
++    import traceback
++    logging.getLogger('__main__').error("启动失败: %s", traceback.format_exc())
++    return jsonify({'error': str(e)}), 500
++
++
++def _api_start_internal(data):
++  """内部启动机器人逻辑"""
++  global _bot_thread, _bot_running, _adb, _responder, _audio_listener, _sales_strategy
++
++  # 每次全新启动时，清空遗留的 ASR 记忆上下文，防止切换直播间后发生语境串台
++  _recent_sentences.clear()
++
++  if data.get('bot_nickname'):
++    _app_config.BOT_NICKNAME = data['bot_nickname']
++  if data.get('bot_persona'):
++    _app_config.BOT_PERSONA = data['bot_persona']
++  if data.get('product_info'):
++    _app_config.PRODUCT_INFO = data['product_info']
++  if data.get('reply_cooldown'):
++    _app_config.REPLY_COOLDOWN = int(data['reply_cooldown'])
++  if data.get('guaranteed_reply_mins') is not None:
++    _app_config.GUARANTEED_REPLY_MINS = float(data['guaranteed_reply_mins'])
++  
++  if data.get('adb_device') and data['adb_device'] != _app_config.ADB_DEVICE:
++    _app_config.ADB_DEVICE = data['adb_device']
++
++  if 'strategies' in data:
++    for k, v in data['strategies'].items():
++      if k in _strategy_switches:
++        _strategy_switches[k] = bool(v)
++
++  _adb = ADBController(config=_app_config)
++
++  # 共享 OCR reader
++  import easyocr
++  logging.getLogger('__main__').info("初始化 EasyOCR 模型...")
++  _ocr_reader = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++  logging.getLogger('__main__').info("EasyOCR 初始化完成")
++
++  _responder = Responder(app_config=_app_config, adb=_adb, ocr_reader=_ocr_reader)
++  # 将策略开关注入到 responder 实例
++  _responder._strategy_switches = _strategy_switches
++
++  _sales_strategy = SalesStrategy(app_config=_app_config, silence_timeout=20)
++
++  last_reply_time = [0.0]
++  last_audio_time = [time.time()]
++  voice_alert_triggered = [False]
++
++  def handle_stage_change(stage_name):
++    socketio.emit('stage', {
++      'time': time.strftime('%H:%M:%S'),
++      'stage': stage_name
++    })
++
++  _sales_strategy.on_stage_change = handle_stage_change
++
++  _sending_in_progress = [False]  # 防止多线程并发生成同样的回复
++
++  def try_send_reply(stage, context_list):
++    """后台线程：生成并发送一条弹幕"""
++    # 停止后立即放弃发送
++    if not _bot_running:
++      return
++    # 有线程正在发送中，跳过本轮，防止并发生成同样的回复
++    if _sending_in_progress[0]:
++      return
++    _sending_in_progress[0] = True
++    try:
++      if not context_list:
++        # ASR 回调可能只是比兜底计时晚了零点几秒，先等 3 秒给 ASR 一个追赶机会
++        time.sleep(3)
++        context_list = list(_recent_sentences)
++      
++      if not context_list:
++        # 等了 3 秒仍然没有音频数据，走冷场话术
++        logging.getLogger('__main__').warning("⚠️ 监听通道当前零音频数据，触发驻场冷场/破冰话术池")
++        import random
++        cold_pool = [
++            "怎么没声音了呀", 
++            "蹲一个介绍", 
++            "前排听课", 
++            "挂着听听", 
++            "主播今天状态不错啊",
++            "有没有什么福利呀",
++            "来了来了",
++            "坐等上链接",
++            "这个好看呀",
++            "想要+1",
++        ]
++        # 冷场话术也要去重：如果刚发过的就排除掉
++        if hasattr(_responder, '_sent_history'):
++          _recent_cold = set(list(_responder._sent_history)[-5:])
++          _available = [c for c in cold_pool if c not in _recent_cold]
++          if _available:
++            cold_pool = _available
++        reply = random.choice(cold_pool)
++        socketio.emit('log', {
++          'time': time.strftime('%H:%M:%S'),
++          'type': 'warning',
++          'msg': f'零音频输入，触发挂机驻场话术: {reply}'
++        })
++      else:
++        context = " ".join(context_list)
++        reply = _responder.generate_reply(
++          username=_app_config.BOT_NICKNAME or "用户",
++          message=context,
++          sales_stage=stage,
++        )
++
++      if not reply or not _bot_running:
++        return
++      result = _responder.send_reply(reply, sales_stage=stage)
++      if result:
++        # 发送成功后只保留最新 1 条，防止旧内容主导 LLM 反复生成同款回复
++        if len(_recent_sentences) > 1:
++          latest = _recent_sentences[-1]
++          _recent_sentences.clear()
++          _recent_sentences.append(latest)
++        socketio.emit('reply_sent', {
++          'time': time.strftime('%H:%M:%S'),
++          'reply': reply,
++          'stage': stage,
++        })
++    finally:
++      _sending_in_progress[0] = False
++
++  def handle_audio(text):
++    """ASR 回调：识别到主播说的话"""
++    # 停止后不再处理任何 ASR 事件
++    if not _bot_running:
++      return
++    stage = _sales_strategy.get_current_stage()
++    # 推送到前端
++    socketio.emit('asr', {
++      'time': time.strftime('%H:%M:%S'),
++      'text': text[:80],
++      'stage': stage,
++    })
++
++    # 上下文记忆
++    if text.strip():
++      _recent_sentences.append(text.strip())
++      last_audio_time[0] = time.time()
++      voice_alert_triggered[0] = False  # 收到声音，解警
++
++    # 更新销售阶段
++    _sales_strategy.update_from_asr(text)
++
++    # 冷却检查
++    now = time.time()
++    cooldown = _STAGE_COOLDOWN_MAP.get(stage, _app_config.REPLY_COOLDOWN)
++    if now - last_reply_time[0] >= cooldown:
++      last_reply_time[0] = now
++      threading.Thread(
++        target=try_send_reply,
++        args=(stage, list(_recent_sentences)),
++        daemon=True
++      ).start()
++
++  def run_bot():
++    global _bot_running, _bot_start_time
++    _bot_running = True
++    _bot_start_time = time.time()
++    socketio.emit('status', {'running': True})
++    try:
++      # 真机场景：scrcpy 把手机音频推到 Mac 扬声器 → SCK 从系统音频直采
++      # sounddevice 不可用（这台 Mac 无麦克风输入设备）
++      scrcpy_proc = None
++      if _adb.is_physical_device:
++        import subprocess as _sp
++        _scrcpy_cmd = [
++          "scrcpy", "-s", _adb.device,
++          "--no-video",              # 不要视频画面
++          "--audio-source=output",   # 抓手机内部音频输出（直播声音）
++          "--audio-buffer=50",       # 增加音频缓冲，防止爆音和丢包断流
++          # 刚刚移除了与 output 互斥的 audio-dup，防止引擎原地爆炸闪退
++          # 不加 --no-playback：声音要在 Mac 扬声器播放，SCK 才能从系统音频层面采集
++        ]
++        try:
++          scrcpy_proc = _sp.Popen(_scrcpy_cmd, stdout=_sp.DEVNULL, stderr=_sp.PIPE)
++          global _scrcpy_proc
++          _scrcpy_proc = scrcpy_proc
++          logging.getLogger('__main__').info("scrcpy 音频转发已启动 (PID=%d) → 手机音频将通过 Mac 系统音频路由", scrcpy_proc.pid)
++          import time as _t; _t.sleep(2)  # 等 scrcpy server 在手机端启动
++        except Exception as e:
++          logging.getLogger('__main__').warning("scrcpy 启动失败: %s，ASR 可能无法工作", e)
++
++      logging.getLogger('__main__').info("正在创建 AudioListener (device=%s)...", _adb.device)
++      _audio_listener_instance = AudioListener(
++        device_serial=_adb.device, app_config=_app_config
++      )
++      logging.getLogger('__main__').info("AudioListener 创建成功 (引擎=%s, ASR=%s)", 
++                                         _audio_listener_instance.engine, _audio_listener_instance.asr_engine)
++      # 保存全局引用以便停止
++      global _audio_listener
++      _audio_listener = _audio_listener_instance
++
++      handle_stage_change(_sales_strategy.get_current_stage())
++      _audio_listener_instance.start_listening(callback=handle_audio)
++
++      logging.getLogger('__main__').info("全链路启动完成，正在监听直播声音...")
++
++      # 启动时保存顶部区域基准截图，用于后续检测是否换了直播间
++      _room_ref_top = None
++      try:
++        import numpy as _np
++        _ref_img = _adb.screenshot()
++        if _ref_img is not None:
++          _ref_arr = _np.array(_ref_img)
++          # 取顶部 1/5 区域（主播头像/名字/关注按钮）
++          _room_ref_top = _ref_arr[:int(_ref_arr.shape[0] * 0.2), :, :].copy()
++          logging.getLogger('__main__').info("🎯 已保存直播间顶部基准截图，用于换房检测")
++      except Exception:
++        pass
++
++      # start_listening 内部会阻塞，我们同时使用它的外层守护循环抛出无语音时的强制兜底弹幕
++      while _bot_running:
++        time.sleep(1)
++        now = time.time()
++        
++        # 【新增：5分钟静音致命警告】
++        if now - last_audio_time[0] >= 300 and not voice_alert_triggered[0]:
++          voice_alert_triggered[0] = True
++          logging.getLogger('__main__').error("🚨 警告：连续 5 分钟没有任何声音输入，存在封号风险！")
++          socketio.emit('log', {
++            'time': time.strftime('%H:%M:%S'),
++            'type': 'error',
++            'msg': '🚨 致命风险：已连续 5 分钟未捕获任何声音！纯机器人盲打有极速封号危险，请检查监听设备！'
++          })
++          # macOS 短促警报声
++          if platform.system() == 'Darwin':
++            import os
++            os.system('afplay /System/Library/Sounds/Ping.aiff &')
++        
++        mins = _app_config.GUARANTEED_REPLY_MINS
++        if mins > 0:
++          # 如果配置了兜底时间，且最后一次发弹幕时间超过该时间（或者开播超过该时间都没发），强制发一条
++          if last_reply_time[0] == 0.0:
++             # 首次：赋予启动基准时间，防止启动立刻爆一条
++             last_reply_time[0] = _bot_start_time
++          
++          if now - last_reply_time[0] >= mins * 60:
++             logging.getLogger('__main__').info("👻 触发兜底发送机制（已沉默超过 %d 分钟）", mins)
++             last_reply_time[0] = now
++             stage_curr = _sales_strategy.get_current_stage()
++             threading.Thread(
++               target=try_send_reply,
++               args=(stage_curr, list(_recent_sentences)),
++               daemon=True
++             ).start()
++
++        # ===== 退出直播间自动停止 =====
++        # 每 30 秒截图检测一次，如果连续 2 次都找不到直播间特征元素（聊一聊/说点什么），
++        # 则说明已经不在直播间了，自动停止机器人
++        if not hasattr(run_bot, '_exit_check_time'):
++          run_bot._exit_check_time = now
++          run_bot._exit_miss_count = 0
++        if now - run_bot._exit_check_time >= 30 and _adb:
++          run_bot._exit_check_time = now
++          try:
++            _exit_img = _adb.screenshot()
++            if _exit_img is not None:
++              import numpy as _np
++              _arr = _np.array(_exit_img)
++              _h = _arr.shape[0]
++              # 只检测底部 1/4 区域
++              _crop = _arr[int(_h * 0.75):, :, :]
++              _reader = _responder._ensure_ocr()
++              _results = _reader.readtext(_crop)
++              _texts = [t[1].strip() for t in _results if t[2] > 0.3]
++              _all_text = ' '.join(_texts)
++              # 检测直播间底部特征词
++              _live_keywords = ['聊一聊', '说点什么', '参与讨论', '写评论', '礼物', '分享']
++              _bottom_ok = any(kw in _all_text for kw in _live_keywords)
++              
++              # 同时检测顶部是否发生了大幅变化（换了主播 = 换了直播间）
++              _top_changed = False
++              if _room_ref_top is not None:
++                _cur_top = _arr[:int(_h * 0.2), :, :]
++                # 计算顶部像素差异率
++                _diff = _np.abs(_cur_top.astype(float) - _room_ref_top.astype(float))
++                _change_ratio = (_diff > 30).mean()  # 像素差超过30的比例
++                if _change_ratio > 0.4:  # 超过 40% 变化 = 换了房间
++                  _top_changed = True
++                  logging.getLogger('__main__').warning("⚠️ 顶部区域发生大幅变化 (差异率 %.1f%%)，疑似换了直播间", _change_ratio * 100)
++
++              if _bottom_ok and not _top_changed:
++                run_bot._exit_miss_count = 0  # 还在原来的直播间
++              else:
++                run_bot._exit_miss_count += 1
++                _reason = '换了直播间' if _top_changed else '未检测到直播间特征'
++                logging.getLogger('__main__').warning("⚠️ %s（连续第 %d 次）", _reason, run_bot._exit_miss_count)
++              if run_bot._exit_miss_count >= 2:
++                logging.getLogger('__main__').error("🚪 检测到已退出直播间，自动停止机器人！")
++                socketio.emit('log', {
++                  'time': time.strftime('%H:%M:%S'),
++                  'type': 'error',
++                  'msg': '🚪 检测到已退出直播间，机器人已自动停止'
++                })
++                _bot_running = False
++                break
++          except Exception as _e:
++            logging.getLogger('__main__').debug("退出检测异常: %s", _e)
++
++    except Exception as e:
++      import traceback
++      logging.getLogger('__main__').error("机器人异常退出: %s\n%s", e, traceback.format_exc())
++      # 异常退出也要及时通知前端
++      socketio.emit('log', {
++        'time': time.strftime('%H:%M:%S'),
++        'type': 'error',
++        'msg': f'机器人异常崩溃: {e}'
++      })
++    finally:
++      _bot_running = False
++      _bot_start_time = 0
++      socketio.emit('status', {'running': False})
++
++  _bot_thread = threading.Thread(target=run_bot, daemon=True)
++  _bot_thread.start()
++
++
++@app.route('/api/stop', methods=['POST'])
++def api_stop():
++  """停止机器人"""
++  global _waiting_for_reconnect
++  _waiting_for_reconnect = False # 用户主动停止，消除挂起状态
++  _api_stop_internal()
++  return jsonify({'ok': True})
++
++
++def _api_stop_internal():
++  """内部停止逻辑"""
++  global _bot_running, _audio_listener, _bot_start_time, _scrcpy_proc
++  _bot_running = False
++  _bot_start_time = 0
++  if _audio_listener:
++    try:
++      _audio_listener.stop_listening()
++    except Exception:
++      pass
++  # 停止 scrcpy 音频转发
++  if _scrcpy_proc:
++    try:
++      _scrcpy_proc.terminate()
++      _scrcpy_proc = None
++      logging.getLogger('__main__').info("scrcpy 音频转发进程已停止")
++    except Exception:
++      pass
++  socketio.emit('status', {'running': False})
++
++
++def start_web(port=8080, open_browser=True):
++  """启动 Web 控制面板"""
++  if open_browser:
++    threading.Timer(1.5, lambda: webbrowser.open(f'http://localhost:{port}')).start()
++  socketio.run(app, host='0.0.0.0', port=port, debug=False, allow_unsafe_werkzeug=True)
++
++
++if __name__ == '__main__':
++  start_web()
