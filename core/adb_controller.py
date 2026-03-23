@@ -48,19 +48,48 @@ class ADBController:
   def auto_detect_device(preferred_device: str = None) -> str:
     """
     智能推断最合适的 ADB 设备地址。
+    策略：优先静态获取已有真机/设备，防止乱发 connect 指令干扰系统 ADB 守护进程；
+    仅在无任何可用设备时，才主动嗅探常见模拟器端口。
     """
+    # ── 第 1 步：静态获取已有设备（最大程度保护实体机连接稳定） ──
+    # 只要你的物理手机（华为/小米/三星）插着并授权，这里就会拿到。
     devices = ADBController.get_all_online_devices()
+    
+    # 如果已经有设备了，绝不要乱发 connect 指令，直接进入优选阶段
+    if devices:
+      return ADBController._pick_best_device(devices, preferred_device)
 
+    # ── 第 2 步：主动唤醒模拟器 ──
+    # 走到这里说明：没插真机，或真机未授权，或者模拟器断连了。
+    # 这时才开始针对常用模拟器端口进行弱侵入性的连接尝试。
+    common_ports = ["127.0.0.1:16384", "127.0.0.1:7555", "127.0.0.1:5555", "127.0.0.1:62001"]
+    if preferred_device and preferred_device not in common_ports:
+      common_ports.insert(0, preferred_device)
+
+    # 发起一轮探测连接
+    for port in common_ports:
+      try:
+        subprocess.run(["adb", "connect", port], capture_output=True, timeout=1)
+      except Exception:
+        pass
+
+    # 探测完再次尝试获取
+    devices = ADBController.get_all_online_devices()
     if not devices:
       return ""
 
+    return ADBController._pick_best_device(devices, preferred_device)
+
+  @staticmethod
+  def _pick_best_device(devices: list, preferred_device: str = None) -> str:
+    """从设备列表中选出最优设备"""
     if len(devices) == 1:
       return devices[0]
 
     if preferred_device and preferred_device in devices:
       return preferred_device
 
-    # 多个设备时，优先实体机（不是 localhost 等模拟器特征）
+    # 多个设备时，强制优先物理真机（非本地回环特征的设备）
     physical_devices = [
       d for d in devices
       if not (d.startswith("127.0.0.1") or d.startswith("emulator") or d.startswith("localhost") or d.startswith("10.0.2."))
@@ -68,7 +97,6 @@ class ADBController:
     if physical_devices:
       return physical_devices[0]
 
-    # 实在不行返回首个
     return devices[0]
 
   @staticmethod
