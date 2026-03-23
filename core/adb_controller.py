@@ -109,16 +109,19 @@ class ADBController:
     ("ro.product.manufacturer", "bluestacks",  "蓝叠模拟器"),
     ("ro.product.board",        "memu",        "逍遥模拟器"),
     ("ro.product.manufacturer", "microvirt",   "逍遥模拟器"),
-    ("ro.product.brand",        "netease",     "MuMu 模拟器"),     # MuMu 部分版本
+    ("ro.product.brand",        "netease",     "MuMu 模拟器"),     # MuMu 旧版
     ("ro.product.manufacturer", "netease",     "MuMu 模拟器"),
     ("ro.mumu.version",         "",            "MuMu 模拟器"),     # MuMu 专属属性
+    # MuMu 12 实测：brand/manufacturer 全部伪装成 Xiaomi，无 ro.mumu.version
+    # 唯一指纹：ro.build.hv.platform=qemu（真机和其他主流模拟器无此属性）
+    ("ro.build.hv.platform",    "qemu",        "MuMu 模拟器"),
     ("ro.product.manufacturer", "changwan",    "雷电模拟器"),       # 雷电（畅玩）
     ("ro.product.brand",        "ldinc",       "雷电模拟器"),
     ("ro.ldplayer.version",     "",            "雷电模拟器"),       # 雷电专属属性
     ("ro.hardware",             "vbox86",      "通用 VBox 模拟器"),
     ("ro.hardware",             "goldfish",    "Android AVD"),
     ("ro.hardware",             "ranchu",      "Android AVD"),
-    ("ro.kernel.qemu",          "1",           "QEMU 模拟器"),
+    ("ro.kernel.qemu",          "1",           "QEMU 模拟器"),     # 通用 QEMU 兜底
   ]
 
   @staticmethod
