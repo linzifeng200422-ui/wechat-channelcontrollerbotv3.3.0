@@ -1,0 +1,23 @@
+# Windows 专用依赖（CPU-only，体积约 500MB vs 原版 2.5GB）
+# 排除 macOS 专用包: funasr, modelscope, soundcard, torchaudio
+# 排除仅在 local ASR 模式下使用的 torch/torchaudio（Windows 默认用 cloud ASR）
+
+# === 核心功能 ===
+easyocr
+flask
+flask-socketio
+openai
+python-dotenv
+Pillow
+requests
+cryptography
+dashscope
+numpy
+
+# === 音频采集（sounddevice 引擎） ===
+# soundcard 不在这里装（需要 C 编译器），安装并启动.bat 中单独可选安装
+sounddevice
+
+# === PyTorch CPU-only（easyocr 依赖，通过 --extra-index-url 自动下载 CPU 版本） ===
+torch
+torchvision
