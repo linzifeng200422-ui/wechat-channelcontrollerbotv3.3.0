@@ -482,17 +482,6 @@ class AudioListener:
         ]
 
         logger.info("Scrcpy 命令: %s", " ".join(cmd))
-        try:
-            self.scrcpy_proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,   # 捕获 stderr 用于排错
-            )
-            logger.info("Scrcpy 进程已启动 (PID=%d)，等待音频数据流...", self.scrcpy_proc.pid)
-        except FileNotFoundError:
-            logger.error("找不到 scrcpy 命令，请先执行: brew install scrcpy")
-            self.is_running = False
-            return
 
         def _read_stdout():
             # scrcpy raw PCM 规格: 48000Hz, 16-bit, Stereo
@@ -501,60 +490,86 @@ class AudioListener:
             # WAV 标准 header = 44 bytes，必须先跳过，否则把 header 当 PCM 处理会产生爆音
             WAV_HEADER_SIZE = 44
 
-            # 等待 scrcpy server 启动（通常需要 1-2 秒推流才开始输出数据）
-            header = b""
-            while len(header) < WAV_HEADER_SIZE and self.is_running and self.scrcpy_proc.poll() is None:
-                chunk = self.scrcpy_proc.stdout.read(WAV_HEADER_SIZE - len(header))
-                if not chunk:
-                    break
-                header += chunk
+            while self.is_running:
+                if self.scrcpy_proc is None or self.scrcpy_proc.poll() is not None:
+                    try:
+                        logger.info("(重)启动 Scrcpy 进程...")
+                        self.scrcpy_proc = subprocess.Popen(
+                            cmd,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                        )
+                        logger.info("Scrcpy 进程已启动 (PID=%d)", self.scrcpy_proc.pid)
+                    except FileNotFoundError:
+                        logger.error("找不到 scrcpy 命令，请先执行: brew install scrcpy")
+                        self.is_running = False
+                        break
+                    except Exception as e:
+                        logger.error("无法启动 Scrcpy: %s", e)
+                        time.sleep(2)
+                        continue
 
-            if len(header) < WAV_HEADER_SIZE:
-                # 读到的 header 不完整，打印 stderr 帮助排错
-                err_msg = self.scrcpy_proc.stderr.read(500).decode(errors="replace")
-                logger.error("Scrcpy 管道未能收到完整 WAV header (仅 %d bytes)。scrcpy stderr: %s",
-                             len(header), err_msg[:300])
-                self.is_running = False
-                return
+                # 等待 scrcpy server 启动（通常需要 1-2 秒推流才开始输出数据）
+                header = b""
+                while len(header) < WAV_HEADER_SIZE and self.is_running and self.scrcpy_proc.poll() is None:
+                    chunk = self.scrcpy_proc.stdout.read(WAV_HEADER_SIZE - len(header))
+                    if not chunk:
+                        break
+                    header += chunk
 
-            logger.info("Scrcpy WAV header 已跳过，开始流式读取 PCM 数据...")
+                if len(header) < WAV_HEADER_SIZE:
+                    # 读到的 header 不完整，打印 stderr 帮助排错
+                    err_msg = self.scrcpy_proc.stderr.read(500).decode(errors="replace")
+                    logger.error("Scrcpy 管道未能收到完整 WAV header (仅 %d bytes)。scrcpy stderr: %s",
+                                 len(header), err_msg[:300])
+                    time.sleep(2)
+                    continue
 
-            while self.is_running and self.scrcpy_proc.poll() is None:
-                try:
-                    raw_data = self.scrcpy_proc.stdout.read(CHUNK)
-                    if not raw_data:
+                logger.info("Scrcpy WAV header 已跳过，开始流式读取 PCM 数据...")
+
+                while self.is_running and self.scrcpy_proc.poll() is None:
+                    try:
+                        raw_data = self.scrcpy_proc.stdout.read(CHUNK)
+                        if not raw_data:
+                            break
+
+                        # 1. 字节流 -> int16 double channel
+                        safe_len = (len(raw_data) // 4) * 4
+                        if safe_len == 0:
+                            continue
+                        pcm_array = np.frombuffer(raw_data[:safe_len], dtype=np.int16).reshape(-1, 2)
+
+                        # 2. 双声道合并为单声道（平均）
+                        mono = pcm_array.mean(axis=1)
+
+                        # 3. 降采样: 48000Hz -> 16000Hz（步长取 3）
+                        resampled = mono[::3]
+
+                        # 4. float32 归一化 [-1.0, 1.0]
+                        float_data = (resampled / 32768.0).astype(np.float32)
+
+                        self.audio_queue.put(float_data)
+                    except Exception as e:
+                        logger.error("Scrcpy 流读取异常: %s", e)
                         break
 
-                    # 1. 字节流 -> int16 double channel
-                    # 截断到 4 的整倍数（int16双声道每帧=4bytes），防止末尾残包 reshape 报错
-                    safe_len = (len(raw_data) // 4) * 4
-                    if safe_len == 0:
-                        continue
-                    pcm_array = np.frombuffer(raw_data[:safe_len], dtype=np.int16).reshape(-1, 2)
+                # 打印 stderr 有助于诊断 scrcpy 为何退出
+                try:
+                    if self.scrcpy_proc:
+                        err = self.scrcpy_proc.stderr.read(1000).decode(errors="replace")
+                        if err.strip():
+                            logger.warning("Scrcpy 退出 stderr: %s", err[:300])
+                except Exception:
+                    pass
 
-                    # 2. 双声道合并为单声道（平均）
-                    mono = pcm_array.mean(axis=1)
+                if self.is_running:
+                    if not hasattr(self, '_scrcpy_restart_delay'):
+                        self._scrcpy_restart_delay = 1
+                    logger.info("Scrcpy 进程已退出，%d 秒后自动重启...", self._scrcpy_restart_delay)
+                    time.sleep(self._scrcpy_restart_delay)
+                    self._scrcpy_restart_delay = min(self._scrcpy_restart_delay * 2, 30)
 
-                    # 3. 降采样: 48000Hz -> 16000Hz（步长取 3）
-                    resampled = mono[::3]
-
-                    # 4. float32 归一化 [-1.0, 1.0]（FunASR/sounddevice 标准格式）
-                    float_data = (resampled / 32768.0).astype(np.float32)
-
-                    self.audio_queue.put(float_data)
-                except Exception as e:
-                    logger.error("Scrcpy 流读取异常: %s", e)
-                    break
-
-            # 打印 stderr 有助于诊断 scrcpy 为何退出
-            try:
-                err = self.scrcpy_proc.stderr.read(1000).decode(errors="replace")
-                if err.strip():
-                    logger.warning("Scrcpy 退出 stderr: %s", err[:300])
-            except Exception:
-                pass
-
-            logger.info("Scrcpy 管道读取线程结束（exitcode=%s）。", self.scrcpy_proc.poll())
+            logger.info("Scrcpy 管道读取线程结束。")
 
         self.capture_thread = threading.Thread(target=_read_stdout, daemon=True, name="Scrcpy-Audio")
         self.capture_thread.start()
