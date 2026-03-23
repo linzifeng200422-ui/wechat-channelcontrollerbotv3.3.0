@@ -547,22 +547,6 @@ def _api_start_internal(data):
 
       logging.getLogger('__main__').info("全链路启动完成，正在监听直播声音...")
 
-      # 启动时保存主播头像区域基准截图（灰度），用于 SSIM 换房检测
-      _room_ref_gray = None
-      try:
-        import numpy as _np
-        from skimage.metrics import structural_similarity as _ssim_func
-        import cv2 as _cv2
-        _ref_img = _adb.screenshot()
-        if _ref_img is not None:
-          _ref_arr = _np.array(_ref_img)
-          _h, _w = _ref_arr.shape[:2]
-          # 只取主播头像/昵称区域（y:5%~15%, x:0~50%），避开弹幕和特效
-          _ref_crop = _ref_arr[int(_h * 0.05):int(_h * 0.15), :int(_w * 0.5), :]
-          _room_ref_gray = _cv2.cvtColor(_ref_crop, _cv2.COLOR_RGB2GRAY).copy()
-          logging.getLogger('__main__').info("🎯 已保存主播头像区域基准截图 (%dx%d 灰度)，用于 SSIM 换房检测", _room_ref_gray.shape[1], _room_ref_gray.shape[0])
-      except Exception as _e:
-        logging.getLogger('__main__').warning("基准截图保存失败: %s", _e)
 
       # start_listening 内部会阻塞，我们同时使用它的外层守护循环抛出无语音时的强制兜底弹幕
       while _bot_running:
@@ -600,105 +584,61 @@ def _api_start_internal(data):
                daemon=True
              ).start()
 
-        # ===== 退出直播间自动停止（SSIM 版） =====
-        # 三重检测机制：OCR 底部关键词 + SSIM 主播头像区域比对 + Activity 二次验证
-        # SSIM（结构相似性指数）比简单像素差异率更鲁棒，不会因为弹幕/特效/光照变化误判
+        # ===== 退出直播间自动停止 =====
+        # 策略：OCR 底部关键词 → 没找到则点击屏幕唤出弹幕 → 再 OCR 一次
         if not hasattr(run_bot, '_exit_check_time'):
           run_bot._exit_check_time = now
           run_bot._exit_miss_count = 0
         if now - run_bot._exit_check_time >= 30 and _adb:
           run_bot._exit_check_time = now
           try:
-            _exit_img = _adb.screenshot()
-            if _exit_img is not None:
+            def _ocr_check_bottom(img):
               import numpy as _np
-              import cv2 as _cv2
-              _arr = _np.array(_exit_img)
-              _h, _w = _arr.shape[:2]
-
-              # --- 第一层：底部 OCR 检测（优先级最高）---
+              _arr = _np.array(img)
+              _h = _arr.shape[0]
               _crop = _arr[int(_h * 0.75):, :, :]
               _reader = _responder._ensure_ocr()
               _results = _reader.readtext(_crop)
               _texts = [t[1].strip() for t in _results if t[2] > 0.3]
               _all_text = ' '.join(_texts)
               _live_keywords = ['聊一聊', '说点什么', '参与讨论', '写评论', '礼物', '分享']
-              _bottom_ok = any(kw in _all_text for kw in _live_keywords)
+              return any(kw in _all_text for kw in _live_keywords)
+
+            _exit_img = _adb.screenshot()
+            if _exit_img is not None:
+              _bottom_ok = _ocr_check_bottom(_exit_img)
+
+              if not _bottom_ok:
+                # 第一次没找到，点击屏幕中央唤出弹幕覆盖层
+                import numpy as _np
+                _arr = _np.array(_exit_img)
+                _h, _w = _arr.shape[:2]
+                _adb.tap(_w // 2, _h // 2)
+                logging.getLogger('__main__').info("退出检测：底部特征未命中，点击屏幕唤醒弹幕后重试...")
+                import time as _t
+                _t.sleep(1.5)
+                # 重新截图 OCR
+                _exit_img2 = _adb.screenshot()
+                if _exit_img2 is not None:
+                  _bottom_ok = _ocr_check_bottom(_exit_img2)
 
               if _bottom_ok:
-                # 底部特征词存在 = 确定还在直播间，无论顶部如何变化都重置
                 run_bot._exit_miss_count = 0
-                # 滑动更新基准图：以 10% 权重混入当前截图，适应光照渐变
-                if _room_ref_gray is not None:
-                  _cur_crop = _arr[int(_h * 0.05):int(_h * 0.15), :int(_w * 0.5), :]
-                  _cur_gray = _cv2.cvtColor(_cur_crop, _cv2.COLOR_RGB2GRAY)
-                  _room_ref_gray = (_room_ref_gray.astype(float) * 0.9 + _cur_gray.astype(float) * 0.1).astype(_np.uint8)
               else:
-                # --- 第二层：SSIM 主播头像区域比对 ---
-                _top_changed = False
-                _ssim_score = 1.0
-                if _room_ref_gray is not None:
-                  try:
-                    from skimage.metrics import structural_similarity as _ssim_func
-                    _cur_crop = _arr[int(_h * 0.05):int(_h * 0.15), :int(_w * 0.5), :]
-                    _cur_gray = _cv2.cvtColor(_cur_crop, _cv2.COLOR_RGB2GRAY)
-                    # 确保尺寸一致（防止分辨率变化）
-                    if _cur_gray.shape != _room_ref_gray.shape:
-                      _cur_gray = _cv2.resize(_cur_gray, (_room_ref_gray.shape[1], _room_ref_gray.shape[0]))
-                    _ssim_score = _ssim_func(_room_ref_gray, _cur_gray)
-                    if _ssim_score < 0.5:
-                      # SSIM < 0.5 = 结构性巨变，主播头像/昵称完全不同了
-                      _top_changed = True
-                      logging.getLogger('__main__').warning(
-                        "⚠️ 主播头像区域 SSIM=%.3f（< 0.5），疑似换了直播间", _ssim_score)
-                    else:
-                      logging.getLogger('__main__').debug(
-                        "主播头像区域 SSIM=%.3f（正常）", _ssim_score)
-                  except Exception as _ssim_e:
-                    logging.getLogger('__main__').debug("SSIM 计算异常: %s", _ssim_e)
+                run_bot._exit_miss_count += 1
+                logging.getLogger('__main__').warning(
+                  "⚠️ 退出检测：仍未找到特征关键词（连续第 %d 次）", run_bot._exit_miss_count)
 
-                # --- 第三层：Activity 二次验证 ---
-                _activity_in_live = False
-                try:
-                  import subprocess as _sp_exit
-                  _act_result = _sp_exit.run(
-                    ['adb', '-s', _adb.device, 'shell',
-                     'dumpsys', 'activity', 'activities'],
-                    capture_output=True, text=True, timeout=3
-                  )
-                  _live_activity_keywords = ['FinderLive', 'FinderFeed', 'finder.feed']
-                  if any(kw in _act_result.stdout for kw in _live_activity_keywords):
-                    _activity_in_live = True
-                except Exception:
-                  pass
-
-                if _activity_in_live and not _top_changed:
-                  # Activity 仍在直播间 + SSIM 正常 = 只是弹幕暂时隐藏
-                  run_bot._exit_miss_count += 0.5
-                  logging.getLogger('__main__').info(
-                    "ℹ️ OCR 未检测到底部关键词，但 Activity 仍在直播间（弹幕可能暂时隐藏），降权计分 %.1f/3",
-                    run_bot._exit_miss_count
-                  )
-                else:
-                  run_bot._exit_miss_count += 1
-                  _reason = f'换了直播间 (SSIM={_ssim_score:.3f})' if _top_changed else '未检测到直播间特征且 Activity 已离开'
-                  logging.getLogger('__main__').warning(
-                    "⚠️ %s（连续第 %d 次）", _reason, int(run_bot._exit_miss_count))
-
-              # 连续 3 次异常才触发停止（30s×3=90s 容忍窗口）
-              # Activity 降权时需 6 轮（3 分钟）才触发
               if run_bot._exit_miss_count >= 3:
-                _stop_reason = '换了直播间' if run_bot._exit_miss_count >= 3 else '未检测到直播间特征'
-                logging.getLogger('__main__').error(
-                  "🚪 检测到已退出直播间（%s），自动停止机器人！", _stop_reason)
+                logging.getLogger('__main__').error("🚪 检测到连续 3 次无直播间特征，自动停止机器人！")
                 socketio.emit('room_changed', {
                   'time': time.strftime('%H:%M:%S'),
-                  'msg': f'🚪 检测到{_stop_reason}，机器人已自动停止'
+                  'msg': '🚪 检测到已退出直播间，机器人已自动停止'
                 })
                 socketio.emit('log', {
                   'time': time.strftime('%H:%M:%S'),
                   'type': 'error',
-                  'msg': f'🚪 检测到{_stop_reason}，机器人已自动停止'
+                  'msg': '🚪 检测到已退出直播间，机器人已自动停止'
                 })
                 _bot_running = False
                 break
