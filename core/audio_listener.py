@@ -128,20 +128,11 @@ class AudioListener:
                 logger.info("检测到声卡设备名 '%s'，使用 sounddevice 引擎", self.device_name)
                 return "sounddevice"
 
-        # 3. macOS: SCK 仅适合真机场景
-        # 模拟器（MuMu/雷电/夜神等）的声音通过 Mac 扬声器播出，SCK 采集的是 Mac 系统混音；
-        # 但 DashScope ASR 期望收到稳定的语音流，模拟器声音经 SCK 捕获后常出现
-        # NO_VALID_AUDIO_ERROR。模拟器应走 sounddevice + BlackHole 虚拟声卡路线。
-        if self._SCK_BINARY.exists() and not is_mac:
-            # 非 Mac 平台不可能有 SCK，理论上不会走到这里；保留作安全兜底
-            logger.info("检测到 SystemAudioDump 二进制 -> 选中 sck 引擎 (ScreenCaptureKit，无需声卡)")
+        # 3. macOS 下只要二进制存在，就不限制仅真机可用
+        # 让 MuMu/模拟器直接走 SCK 提取 Mac 混音（这是唯一能稳定获得包含模拟器内放声音的无痛方式）
+        if self._SCK_BINARY.exists() and is_mac:
+            logger.info("macOS 环境 -> 选中 sck 引擎 (ScreenCaptureKit 抓取系统混音，包括拟真机/Mumu声音)")
             return "sck"
-        if self._SCK_BINARY.exists() and is_mac and is_phone:
-            # Mac + 真机：SCK 绕过 FLAG_SECURE，此路线已在 108 行处理；
-            # 走到这里说明 is_phone=True 但前面判断未命中（如 SCK_BINARY 刚才不存在），兜底。
-            logger.info("macOS + 实体手机 (兜底) -> 选中 sck 引擎")
-            return "sck"
-        # Mac + 模拟器：不走 SCK，继续向下尝试 sounddevice（BlackHole）
 
         # 4. Windows: 优先用 WASAPI Loopback（无需麦克风，直接抓系统音频）
         if platform.system() == "Windows":
@@ -152,14 +143,15 @@ class AudioListener:
             except ImportError:
                 logger.warning("Windows 下未安装 soundcard，无法使用 WASAPI 引擎 (pip install soundcard)")
 
-        # 5. 尝试 scrcpy（兼容某些新版支持内录的模拟器如 MuMu12）
-        try:
-            res = subprocess.run(["scrcpy", "--version"], capture_output=True, text=True, timeout=2)
-            if "scrcpy" in res.stdout:
-                logger.info("检测到 scrcpy 可用 -> 选中 scrcpy 引擎")
-                return "scrcpy"
-        except Exception:
-            pass
+        # 5. 尝试 scrcpy（适用于实体安卓机，如果是 Mumu 则禁止使用，因为其 PCM 管道完全没有数据并会导致 Code 44）
+        if is_phone:
+            try:
+                res = subprocess.run(["scrcpy", "--version"], capture_output=True, text=True, timeout=2)
+                if "scrcpy" in res.stdout:
+                    logger.info("检测到 scrcpy 可用 -> 选中 scrcpy 引擎")
+                    return "scrcpy"
+            except Exception:
+                pass
 
         # 6. 兜底 sounddevice
         logger.warning("退化为 sounddevice 引擎。")
