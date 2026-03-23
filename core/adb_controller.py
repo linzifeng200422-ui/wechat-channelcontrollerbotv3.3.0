@@ -45,182 +45,30 @@ class ADBController:
   """纯 ADB + UIA2 HTTP 控制器，无需 Appium/Node.js"""
 
   @staticmethod
-  def _check_usb_android_devices() -> list:
-    """通过 macOS ioreg 检测 USB 上是否有 Android 手机（即使 adb 看不到）"""
-    usb_androids = []
-    try:
-      result = subprocess.run(
-        ["ioreg", "-p", "IOUSB", "-w", "0"],
-        capture_output=True, text=True, timeout=5
-      )
-      # 匹配 ioreg 设备节点行，格式如：+-o SAMSUNG_Android@03100000
-      # 只看节点名称，避免把键盘、鼠标等外设误判为手机
-      android_keywords = [
-        "android", "samsung_android", "xiaomi_phone", "huawei_phone",
-        "pixel", "oneplus", "oppo_phone", "vivo_phone",
-      ]
-      # 更宽松的品牌匹配（但要求是设备节点名，非外设类名）
-      brand_keywords = [
-        "samsung", "xiaomi", "huawei", "oppo", "vivo",
-        "realme", "oneplus", "redmi", "honor", "meizu",
-      ]
-      # 外设排除词
-      exclude_words = [
-        "keyboard", "mouse", "receiver", "hub", "charger",
-        "cable", "headset", "earphone", "speaker", "portable",
-        "controller", "gamepad", "watch", "band", "tracker",
-      ]
-      for line in result.stdout.split("\n"):
-        # ioreg 设备节点行格式：+-o DeviceName@address <class ...>
-        if "+-o " not in line:
-          continue
-        # 提取设备名
-        try:
-          node_name = line.split("+-o ")[-1].split("@")[0].strip().lower()
-        except Exception:
-          continue
-        # 排除明确的外设
-        if any(ex in node_name for ex in exclude_words):
-          continue
-        # 检查是否匹配 Android 手机特征
-        for kw in android_keywords:
-          if kw in node_name:
-            usb_androids.append(node_name)
-            break
-    except Exception:
-      pass
-    # 去重
-    return list(dict.fromkeys(usb_androids))
-
-  @staticmethod
-  def _get_all_adb_devices_raw() -> list:
-    """获取 adb devices 的原始行（包含 unauthorized/offline 等状态）"""
-    raw_devices = []
-    try:
-      result = subprocess.run(["adb", "devices"], capture_output=True, timeout=5, text=True)
-      lines = result.stdout.strip().split('\n')
-      for line in lines[1:]:
-        parts = line.strip().split()
-        if len(parts) >= 2:
-          raw_devices.append({"serial": parts[0], "status": parts[1]})
-    except Exception as e:
-      logger.error("执行 adb devices 出错: %s", e)
-    return raw_devices
-
-  @staticmethod
   def auto_detect_device(preferred_device: str = None) -> str:
     """
     智能推断最合适的 ADB 设备地址。
-    完整覆盖：模拟器端口嗅探 + USB 物理手机检测 + adb 重启重试 + 授权引导。
     """
-    # ── 第1步：先看 adb 当前已有的设备（包括 USB 直连的手机）──
     devices = ADBController.get_all_online_devices()
-    if devices:
-      return ADBController._pick_best_device(devices, preferred_device)
 
-    # ── 第2步：嗅探常见模拟器端口 ──
-    common_ports = ["127.0.0.1:16384", "127.0.0.1:7555", "127.0.0.1:5555",
-                    "127.0.0.1:62001", "127.0.0.1:16416"]
-    if preferred_device and preferred_device not in common_ports:
-      common_ports.insert(0, preferred_device)
-
-    for port in common_ports:
-      try:
-        subprocess.run(["adb", "connect", port], capture_output=True, timeout=2)
-      except Exception:
-        pass
-
-    devices = ADBController.get_all_online_devices()
-    if devices:
-      return ADBController._pick_best_device(devices, preferred_device)
-
-    # ── 第3步：重启 adb server 后再试（解决 daemon 卡死问题）──
-    logger.warning("未检测到任何设备，尝试重启 ADB server...")
-    try:
-      subprocess.run(["adb", "kill-server"], capture_output=True, timeout=5)
-      time.sleep(1)
-      subprocess.run(["adb", "start-server"], capture_output=True, timeout=10)
-      time.sleep(2)
-    except Exception as e:
-      logger.error("ADB server 重启失败: %s", e)
-
-    # 重启后再嗅探一轮
-    for port in common_ports:
-      try:
-        subprocess.run(["adb", "connect", port], capture_output=True, timeout=2)
-      except Exception:
-        pass
-
-    devices = ADBController.get_all_online_devices()
-    if devices:
-      logger.info("ADB server 重启后成功检测到设备")
-      return ADBController._pick_best_device(devices, preferred_device)
-
-    # ── 第4步：诊断——检查是否有 unauthorized/offline 设备 ──
-    raw_devices = ADBController._get_all_adb_devices_raw()
-    unauthorized = [d for d in raw_devices if d["status"] == "unauthorized"]
-    offline = [d for d in raw_devices if d["status"] == "offline"]
-
-    if unauthorized:
-      serials = ", ".join(d["serial"] for d in unauthorized)
-      logger.error(
-        "🔐 检测到设备 [%s] 状态为 unauthorized！\n"
-        "   请在手机屏幕上点击「允许 USB 调试」弹窗，勾选「始终允许」后点确定。\n"
-        "   如果没有弹窗，请到 设置→开发者选项→撤销 USB 调试授权，然后重新插拔数据线。",
-        serials
-      )
+    if not devices:
       return ""
 
-    if offline:
-      serials = ", ".join(d["serial"] for d in offline)
-      logger.error(
-        "📴 检测到设备 [%s] 状态为 offline！\n"
-        "   请尝试：1) 重新插拔 USB 线  2) 关闭手机 USB 调试后重新打开  3) 换一根数据线",
-        serials
-      )
-      return ""
-
-    # ── 第5步：macOS USB 层面诊断——手机插了但 adb 完全看不到 ──
-    usb_androids = ADBController._check_usb_android_devices()
-    if usb_androids:
-      logger.error(
-        "📱 macOS 已识别到 USB Android 设备: %s\n"
-        "   但 ADB 完全看不到！请逐项检查：\n"
-        "   1. 手机「设置→开发者选项→USB 调试」是否已开启\n"
-        "   2. USB 连接模式是否选择了「文件传输(MTP)」而非「仅充电」\n"
-        "   3. 手机屏幕是否有「允许 USB 调试」弹窗未点确认\n"
-        "   4. 数据线是否支持数据传输（非纯充电线）\n"
-        "   5. 如果是三星手机，还需在开发者选项中关闭「自动拦截」",
-        ", ".join(usb_androids)
-      )
-    else:
-      logger.error(
-        "❌ 未检测到任何 ADB 设备！\n"
-        "   • 如果用模拟器：请确认 MuMu/雷电 等已启动\n"
-        "   • 如果用手机：请用数据线连接，并确认 USB 调试已开启\n"
-        "   • 运行 adb devices 查看设备状态"
-      )
-
-    return ""
-
-  @staticmethod
-  def _pick_best_device(devices: list, preferred_device: str = None) -> str:
-    """从在线设备列表中选出最合适的一个"""
     if len(devices) == 1:
       return devices[0]
 
     if preferred_device and preferred_device in devices:
       return preferred_device
 
-    # 多个设备时，优先实体机
+    # 多个设备时，优先实体机（不是 localhost 等模拟器特征）
     physical_devices = [
       d for d in devices
-      if not (d.startswith("127.0.0.1") or d.startswith("emulator")
-              or d.startswith("localhost") or d.startswith("10.0.2."))
+      if not (d.startswith("127.0.0.1") or d.startswith("emulator") or d.startswith("localhost") or d.startswith("10.0.2."))
     ]
     if physical_devices:
       return physical_devices[0]
 
+    # 实在不行返回首个
     return devices[0]
 
   @staticmethod
