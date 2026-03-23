@@ -38,3 +38,5 @@ dist/VideoBot_Windows_Portable/python_env/Lib/site-packages/torch/lib/torch_cpu.
 test_场景/视频号场控机器人v2.0/venv/lib/python3.14/site-packages/torch/lib/libtorch_cpu.dylib
 *.dylib
 *.so
+_temp_v2.1/视频号场控机器人v2.1/venv/lib/python3.14/site-packages/torch/lib/libtorch_cpu.dylib
+_temp_v2.1/视频号场控机器人v2.1/venv/lib/python3.14/site-packages/llvmlite/binding/libllvmlite.dylib
