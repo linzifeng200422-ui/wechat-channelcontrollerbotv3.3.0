@@ -17,7 +17,15 @@ def main():
     print("加载 v2.2 配置文件...")
     config = AppConfig.from_env()
     print("正在连接 ADB...")
-    adb = ADBController(config)
+    try:
+        adb = ADBController(config)
+    except ConnectionError as e:
+        print(f"❌ {e}\nADB 未连接或设备离线，请先确保 MuMu 运行并连接 ADB。")
+        return
+    except Exception as e:
+        print(f"初始化 ADBController 失败: {e}")
+        return
+        
     if not adb.is_alive():
         print("ADB 未连接或设备离线，请先确保 MuMu 运行并连接 ADB。")
         return
