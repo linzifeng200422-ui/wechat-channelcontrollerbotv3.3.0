@@ -14,6 +14,9 @@ from collections import OrderedDict
 
 import numpy as np
 import easyocr
+from PIL import ImageFile
+
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 from config.settings import AppConfig
 from core.adb_controller import ADBController
