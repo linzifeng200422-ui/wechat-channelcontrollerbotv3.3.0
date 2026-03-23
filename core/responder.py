@@ -534,21 +534,40 @@ class Responder:
       clean_target = clean(target_text)
       if not clean_target:
         return True  # 全是标点符号等视为放行
-        
+
+      # 尝试获取 .env 中配置的官方昵称
+      bot_nickname = getattr(self.config, 'BOT_NICKNAME', '')
+      clean_nick = clean(bot_nickname) if bot_nickname else ''
+
       for (bbox, text, conf) in results:
         if conf < 0.3:
           continue
         clean_t = clean(text)
         
-        # 匹配策略：OCR 文本包含目标文字
-        if clean_target in clean_t:
-          logger.debug("✅ OCR 真实验证成功: 已捕捉到上屏文本 '%s' (识别原文: %s)", target_text, text)
+        # 匹配优先级1: 包含“我”且包含目标内容
+        if "我" in clean_t and clean_target in clean_t:
+          logger.info("✅ 真实验证：识别到带有「我」字的弹幕成功上屏 (识别原文: %s)", text)
           return True
           
-      logger.debug("OCR 验证未在当前屏幕捕捉到: '%s'", target_text)
+        # 匹配优先级2: 包含配置的昵称且包含目标内容
+        if clean_nick and clean_nick in clean_t and clean_target in clean_t:
+          logger.info("✅ 真实验证：识别到带有配置昵称的弹幕成功上屏 (识别原文: %s)", text)
+          return True
+        
+        # 匹配优先级3: 未匹配到主体，但由于内容超过 2 个字且被极大包容，亦判定成功
+        if len(clean_target) > 2 and clean_target in clean_t:
+          logger.info("✅ 真实验证：长文本高度吻合成功上屏 (识别原文: %s)", text)
+          return True
+          
+        # 匹配优先级4: 对于短段内容（如“1”、“好”），需要强等于（或在清理掉空格标点后依然强等于）以防止误伤
+        if len(clean_target) <= 2 and clean_target == clean_t:
+          logger.info("✅ 真实验证：短文本精确独立吻合成功上屏 (识别原文: %s)", text)
+          return True
+          
+      logger.warning("⚠️ OCR 回查未在屏幕中捕捉到: '%s'", target_text)
       return False
     except Exception as e:
-      logger.debug("OCR 验证异常: %s", e)
+      logger.error("OCR 验证异常: %s", e)
       return False
 
   def _try_click_suggestion(self) -> bool:
@@ -709,9 +728,8 @@ class Responder:
       self._cached_pos["发送"] = (sx, sy)
       self.adb.tap(sx, sy)
 
-    # 步骤 6: 真实验证发送是否成功
-    # 尽可能快的截图，防止万人直播间弹幕被瞬间刷走
-    time.sleep(0.3)
+    # 步骤 6: 极速真实验证发送是否成功
+    # 彻底取消原有的硬等待（连贯截图），防止万人大直播间里弹幕一秒就没
     img_after_send = self.adb.screenshot()
     if not self._verify_sent_text(img_after_send, reply_text):
       logger.warning("⚠️ 发送验证失败：OCR 未在屏幕上捕捉到目标文本（%s）。", reply_text[:10])
