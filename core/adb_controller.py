@@ -46,34 +46,51 @@ class ADBController:
 
   @staticmethod
   def _check_usb_android_devices() -> list:
-    """通过 macOS ioreg 检测 USB 上是否有 Android 设备（即使 adb 看不到）"""
+    """通过 macOS ioreg 检测 USB 上是否有 Android 手机（即使 adb 看不到）"""
     usb_androids = []
     try:
       result = subprocess.run(
-        ["ioreg", "-p", "IOUSB", "-l"],
+        ["ioreg", "-p", "IOUSB", "-w", "0"],
         capture_output=True, text=True, timeout=5
       )
-      # 逐行扫描 USB 设备名称，匹配已知 Android 品牌关键词
+      # 匹配 ioreg 设备节点行，格式如：+-o SAMSUNG_Android@03100000
+      # 只看节点名称，避免把键盘、鼠标等外设误判为手机
       android_keywords = [
-        "android", "samsung", "xiaomi", "huawei", "oppo", "vivo",
-        "realme", "oneplus", "pixel", "redmi", "honor", "meizu",
-        "zte", "lenovo", "motorola", "sony", "lg", "nokia",
+        "android", "samsung_android", "xiaomi_phone", "huawei_phone",
+        "pixel", "oneplus", "oppo_phone", "vivo_phone",
       ]
-      # 排除已知的非手机 USB 外设（键盘、鼠标、接收器等）
-      exclude_keywords = ["keyboard", "mouse", "receiver", "hub", "charger", "cable", "headset", "earphone"]
+      # 更宽松的品牌匹配（但要求是设备节点名，非外设类名）
+      brand_keywords = [
+        "samsung", "xiaomi", "huawei", "oppo", "vivo",
+        "realme", "oneplus", "redmi", "honor", "meizu",
+      ]
+      # 外设排除词
+      exclude_words = [
+        "keyboard", "mouse", "receiver", "hub", "charger",
+        "cable", "headset", "earphone", "speaker", "portable",
+        "controller", "gamepad", "watch", "band", "tracker",
+      ]
       for line in result.stdout.split("\n"):
-        if '"USB Product Name"' in line or '"USB Vendor Name"' in line:
-          val = line.split("=")[-1].strip().strip('"').lower()
-          # 排除外设
-          if any(ex in val for ex in exclude_keywords):
-            continue
-          for kw in android_keywords:
-            if kw in val:
-              usb_androids.append(val)
-              break
+        # ioreg 设备节点行格式：+-o DeviceName@address <class ...>
+        if "+-o " not in line:
+          continue
+        # 提取设备名
+        try:
+          node_name = line.split("+-o ")[-1].split("@")[0].strip().lower()
+        except Exception:
+          continue
+        # 排除明确的外设
+        if any(ex in node_name for ex in exclude_words):
+          continue
+        # 检查是否匹配 Android 手机特征
+        for kw in android_keywords:
+          if kw in node_name:
+            usb_androids.append(node_name)
+            break
     except Exception:
       pass
-    return usb_androids
+    # 去重
+    return list(dict.fromkeys(usb_androids))
 
   @staticmethod
   def _get_all_adb_devices_raw() -> list:
