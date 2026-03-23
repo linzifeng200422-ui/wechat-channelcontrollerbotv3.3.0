@@ -10,7 +10,6 @@ web/app.py — Flask Web GUI 控制面板 v2.0
 """
 import base64
 import io
-import json
 import logging
 import os
 import platform
@@ -28,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config.settings import AppConfig
 from core.adb_controller import ADBController
-from core.responder import Responder, _STAGE_COOLDOWN_MAP, _STAGE_SKIP_PROB
+from core.responder import Responder, _STAGE_COOLDOWN_MAP
 from core.audio_listener import AudioListener
 from core.sales_strategy import SalesStrategy
 
@@ -528,7 +527,8 @@ def _api_start_internal(data):
           global _scrcpy_proc
           _scrcpy_proc = scrcpy_proc
           logging.getLogger('__main__').info("scrcpy 音频转发已启动 (PID=%d) → 手机音频将通过 Mac 系统音频路由", scrcpy_proc.pid)
-          import time as _t; _t.sleep(2)  # 等 scrcpy server 在手机端启动
+          import time as _t
+          _t.sleep(2)  # 等 scrcpy server 在手机端启动
         except Exception as e:
           logging.getLogger('__main__').warning("scrcpy 启动失败: %s，ASR 可能无法工作", e)
 

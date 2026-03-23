@@ -10,7 +10,6 @@ APK 自动安装：首次运行时检测设备是否已装 UIA2 server，未装�
 """
 import base64
 import io
-import os
 import random
 import subprocess
 import threading
