@@ -494,6 +494,15 @@
                     </select>
                 </div>
             </div>
+            <!-- 设备详情区域（检测到设备后自动展示） -->
+            <div id="deviceInfoBlock" style="display:none; margin-top:10px; padding:10px 12px; background:rgba(0,102,204,0.04); border-radius:10px; border:1px solid rgba(0,102,204,0.1);">
+                <div style="font-size:11px; font-weight:700; color:var(--accent-blue); margin-bottom:8px; letter-spacing:0.5px;">📋 设备详情</div>
+                <div class="info-row"><span class="info-label">品牌</span><span class="info-value" id="devBrand">--</span></div>
+                <div class="info-row"><span class="info-label">型号</span><span class="info-value" id="devModel">--</span></div>
+                <div class="info-row"><span class="info-label">安卓版本</span><span class="info-value" id="devAndroid">--</span></div>
+                <div class="info-row"><span class="info-label">分辨率</span><span class="info-value" id="devResolution">--</span></div>
+                <div class="info-row"><span class="info-label">设备类型</span><span class="info-value" id="devType">--</span></div>
+            </div>
             <div class="info-row" style="margin-top: 14px; border-top: 1px dashed rgba(0,0,0,0.1); padding-top: 14px;">
                 <span class="info-label">本方微信昵称<br><small style="font-size:11px;color:#999;">(防止死循环打自己)</small></span>
                 <input type="text" id="cfgNickname" class="form-control" style="font-size:12px; padding:6px 10px; width: 140px;" placeholder="录入微信号昵称">
@@ -821,11 +830,32 @@
                 }
                 
                 appendLog(new Date().toLocaleTimeString('en-GB'), 'info', `✔️ 自动挂载优选设备: ${data.adb_device}`);
+                
+                // 填充设备详情卡片
+                if (data.device_info) {
+                    const di = data.device_info;
+                    document.getElementById('devBrand').textContent = di.brand || '--';
+                    document.getElementById('devModel').textContent = di.model || '--';
+                    document.getElementById('devAndroid').textContent = di.android_version ? `Android ${di.android_version} (SDK ${di.sdk_version || '?'})` : '--';
+                    document.getElementById('devResolution').textContent = di.resolution || '--';
+                    document.getElementById('devType').textContent = di.device_type || '--';
+                    // 模拟器品牌标色
+                    const devTypeEl = document.getElementById('devType');
+                    if (di.emulator_brand) {
+                        devTypeEl.innerHTML = `<span style="color:var(--accent-blue);font-weight:600;">${di.device_type}</span>`;
+                    } else if (di.device_type === '物理真机') {
+                        devTypeEl.innerHTML = `<span style="color:var(--success-green);font-weight:600;">📱 物理真机</span>`;
+                    } else {
+                        devTypeEl.innerHTML = `<span style="color:var(--warning-orange);font-weight:600;">🖥️ ${di.device_type}</span>`;
+                    }
+                    document.getElementById('deviceInfoBlock').style.display = 'block';
+                }
             } else {
                 const opt = document.createElement('option');
                 opt.value = "";
                 opt.textContent = "❌ 未检测到在线设备";
                 selectEl.appendChild(opt);
+                document.getElementById('deviceInfoBlock').style.display = 'none';
                 appendLog(new Date().toLocaleTimeString('en-GB'), 'error', '⚠️ 无法自动找到任何 ADB 设备，请确保已连接手机或模拟器！');
             }
 
