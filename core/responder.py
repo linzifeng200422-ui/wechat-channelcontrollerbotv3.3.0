@@ -512,63 +512,69 @@ class Responder:
     return None
 
   def _verify_sent_text(self, img, target_text: str) -> bool:
-    """真实文本验证：在屏幕中下部扫描弹幕列表，确认发送的文本已上屏"""
-    if img is None:
-      return False
-    try:
-      reader = self._ensure_ocr()
-      arr = np.array(img)
-      h, w = arr.shape[:2]
-      
-      # 取屏幕高度 40% ~ 90% 的区域扫描，避开顶部和底部的输入法区域
+    """
+    真实文本验证：在屏幕中下部扫描弹幕列表，确认发送的文本已上屏。
+    支持短暂重试：首次截图未命中时，间隔 0.3s 再截一次重试，
+    防止万人直播间弹幕滚动极快导致自己的消息被刷走。
+    """
+    def _ocr_match_once(scan_img) -> bool:
+      """对单张截图执行一次 OCR 匹配"""
+      if scan_img is None:
+        return False
+      arr = np.array(scan_img)
+      h = arr.shape[0]
       crop_y_start = int(h * 0.4)
       crop_y_end = int(h * 0.9)
       cropped = arr[crop_y_start:crop_y_end, :, :]
-      
       results = reader.readtext(cropped)
-      
-      import re
-      def clean(t):
-        return re.sub(r'[^\w\u4e00-\u9fa5]', '', t)
-        
-      clean_target = clean(target_text)
-      if not clean_target:
-        return True  # 全是标点符号等视为放行
-
-      # 尝试获取 .env 中配置的官方昵称
-      bot_nickname = getattr(self.config, 'BOT_NICKNAME', '')
-      clean_nick = clean(bot_nickname) if bot_nickname else ''
 
       for (bbox, text, conf) in results:
         if conf < 0.3:
           continue
         clean_t = clean(text)
-        
-        # 匹配优先级1: 包含“我”且包含目标内容
+        # 匹配优先级1: 包含"我"且包含目标内容
         if "我" in clean_t and clean_target in clean_t:
           logger.info("✅ 真实验证：识别到带有「我」字的弹幕成功上屏 (识别原文: %s)", text)
           return True
-          
         # 匹配优先级2: 包含配置的昵称且包含目标内容
         if clean_nick and clean_nick in clean_t and clean_target in clean_t:
           logger.info("✅ 真实验证：识别到带有配置昵称的弹幕成功上屏 (识别原文: %s)", text)
           return True
-        
-        # 匹配优先级3: 未匹配到主体，但由于内容超过 2 个字且被极大包容，亦判定成功
+        # 匹配优先级3: 长文本包含匹配
         if len(clean_target) > 2 and clean_target in clean_t:
           logger.info("✅ 真实验证：长文本高度吻合成功上屏 (识别原文: %s)", text)
           return True
-          
-        # 匹配优先级4: 对于短段内容（如“1”、“好”），需要强等于（或在清理掉空格标点后依然强等于）以防止误伤
+        # 匹配优先级4: 短文本精确匹配
         if len(clean_target) <= 2 and clean_target == clean_t:
           logger.info("✅ 真实验证：短文本精确独立吻合成功上屏 (识别原文: %s)", text)
           return True
-          
-      logger.warning("⚠️ OCR 回查未在屏幕中捕捉到: '%s'", target_text)
+      return False
+
+    try:
+      reader = self._ensure_ocr()
+      clean = lambda t: re.sub(r'[^\w\u4e00-\u9fa5]', '', t)
+      clean_target = clean(target_text)
+      if not clean_target:
+        return True  # 全是标点符号等视为放行
+      bot_nickname = getattr(self.config, 'BOT_NICKNAME', '')
+      clean_nick = clean(bot_nickname) if bot_nickname else ''
+
+      # 第一次：用调用方传入的截图
+      if _ocr_match_once(img):
+        return True
+
+      # 第二次：间隔 0.3s 重新截图再试一次（弹幕可能还在滚动中）
+      time.sleep(0.3)
+      img_retry = self.adb.screenshot()
+      if _ocr_match_once(img_retry):
+        return True
+
+      logger.warning("⚠️ OCR 回查（含重试）未在屏幕中捕捉到: '%s'", target_text)
       return False
     except Exception as e:
       logger.error("OCR 验证异常: %s", e)
       return False
+
 
   def _try_click_suggestion(self) -> bool:
     """
@@ -632,10 +638,34 @@ class Responder:
 
   def _do_send(self, reply_text: str) -> bool:
     """
-    单次发送尝试 — 方案B：分流架构 + 三重 BACK 守护
+    单次发送尝试 — 双轨路由器
 
-    真机路线：点击聊一聊 → BACK收键盘(第1道) → 粘贴 → 检测键盘再弹→BACK(第2道) → 发送 → 防御BACK(第3道)
-    模拟器路线：点击聊一聊 → 等待 → 粘贴 → 发送（全程不按 BACK）
+    根据设备类型自动分流到对应的发送策略：
+    - 真机: _send_physical()  — 三重 BACK 安全门 + 键盘检测
+    - 模拟器: _send_emulator() — 纯直线流，全程零 BACK
+    """
+    # 通用步骤: 截图 + OCR 定位「聊一聊」按钮
+    img_before = self.adb.screenshot()
+    chat_keywords = ["聊一聊", "说点什么", "参与讨论", "写评论"]
+    chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
+    if not chat_pos:
+      logger.error("🛑 致命拦截：全自动 OCR 未在当前屏幕上找到「聊一聊/说点什么」等互动按钮。")
+      logger.error("👉 原因 1：手机可能已锁屏，或按错退出了视频号直播间。")
+      logger.error("👉 原因 2：界面被其他弹窗遮挡。为了安全，已放弃本次盲目点击。")
+      return False
+
+    # 根据设备类型分流
+    if self.adb.is_physical_device:
+      return self._send_physical(reply_text, img_before, chat_pos)
+    else:
+      return self._send_emulator(reply_text, chat_pos)
+
+  def _send_physical(self, reply_text: str, img_before, chat_pos: tuple) -> bool:
+    """
+    真机发送策略 — 三重 BACK 安全门
+
+    流程：点击聊一聊 → BACK收键盘(第1道) → 粘贴 → BACK(第2道) → 发送 → BACK(第3道)
+    每道 BACK 都通过 dumpsys input_method 检测键盘状态，只在键盘弹出时才按。
     """
     import subprocess as _sp
 
@@ -659,64 +689,37 @@ class Responder:
       else:
         logger.debug("🛡️ %s → 键盘未弹出，跳过 BACK 防止退出直播间", reason)
 
-    # 步骤 1: 截图保存基准
-    img_before = self.adb.screenshot()
+    # 步骤 1: 点击「聊一聊」
+    self.adb.tap(chat_pos[0], chat_pos[1])
 
-    # 步骤 2: 点击「聊一聊」— 缓存/OCR 定位优先，失败降级到坐标
-    chat_keywords = ["聊一聊", "说点什么", "参与讨论", "写评论"]
-    chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
-    if chat_pos:
+    # 【第1道 BACK】等键盘完全弹出后收起，保留底部输入框
+    time.sleep(1.5)
+    _safe_back("第1道：点击聊一聊后收键盘")
+
+    # 二次确认：BACK 是否把输入框也关掉了
+    img_after_back = self.adb.screenshot()
+    if not _screen_changed(img_before, img_after_back):
+      logger.warning("⚠️ press_back 后底部输入框消失，重新点击「聊一聊」")
       self.adb.tap(chat_pos[0], chat_pos[1])
-    else:
-      logger.error("🛑 致命拦截：全自动 OCR 未在当前屏幕上找到「聊一聊/说点什么」等互动按钮。")
-      logger.error("👉 原因 1：手机可能已锁屏，或按错退出了视频号直播间。")
-      logger.error("👉 原因 2：界面被其他弹窗遮挡。为了安全，已放弃本次盲目点击。")
+      time.sleep(1.5)
+      _safe_back("第1道重试：重新点击后收键盘")
+
+    # 步骤 2: 验证输入框是否在底部保留
+    img_after_chat = self.adb.screenshot()
+    if not _screen_changed(img_before, img_after_chat):
+      logger.warning("⚠️ 点击「聊一聊」后界面无变化，输入框可能未弹出")
       return False
 
-    # ========== 根据设备类型分流 ==========
-    if self.adb.is_physical_device:
-      # ===== 真机路线 =====
-      # 【第1道 BACK】等键盘完全弹出后收起，保留底部输入框
-      time.sleep(1.5)
-      _safe_back("第1道：点击聊一聊后收键盘")
-
-      # 二次确认：BACK 是否把输入框也关掉了
-      img_after_back = self.adb.screenshot()
-      if not _screen_changed(img_before, img_after_back):
-        logger.warning("⚠️ press_back 后底部输入框消失，重新点击「聊一聊」")
-        if chat_pos:
-          self.adb.tap(chat_pos[0], chat_pos[1])
-        else:
-          cx, cy = map(int, self.config.CHAT_BTN_POS.split(','))
-          self.adb.tap(cx, cy)
-        time.sleep(1.5)
-        _safe_back("第1道重试：重新点击后收键盘")
-    else:
-      # ===== 模拟器路线：直接等待，绝不按 BACK =====
-      time.sleep(1.5)
-
-    # 步骤 3: 验证输入框是否在底部保留
-    # 注意：模拟器（MuMu等）输入框弹出时底部像素变化幅度小，_screen_changed 容易误判"无变化"
-    # 模拟器路线跳过此检查，直接进入粘贴步骤；真机路线仍然做严格验证
-    if self.adb.is_physical_device:
-      img_after_chat = self.adb.screenshot()
-      if not _screen_changed(img_before, img_after_chat):
-        logger.warning("⚠️ 点击「聊一聊」后界面无变化，输入框可能未弹出")
-        return False
-    else:
-      logger.debug("模拟器路线：跳过聊一聊弹出检查，直接进入粘贴步骤")
-
-    # 步骤 4: 调用 UIA2 剪贴板粘贴文字
+    # 步骤 3: 调用 UIA2 剪贴板粘贴文字
     if not self.adb.input_text(reply_text):
       logger.warning("⚠️ input_text 返回失败")
       return False
     time.sleep(0.8)
 
     # 【第2道 BACK】粘贴后检测键盘是否又弹起（PASTE 事件容易唤醒键盘）
-    if self.adb.is_physical_device:
-      _safe_back("第2道：粘贴后检测键盘")
+    _safe_back("第2道：粘贴后检测键盘")
 
-    # 步骤 5: 点击「发送」按钮
+    # 步骤 4: 点击「发送」按钮
     img_with_input = self.adb.screenshot()
     send_keywords = ["发送", "发表"]
     send_pos = self._find_button_cached_or_ocr(send_keywords, img_with_input)
@@ -726,16 +729,52 @@ class Responder:
       logger.error("🛑 致命拦截：输入内容后，未能通过 OCR 找到「发送/发表」按钮。")
       return False
 
-    # 步骤 6: 极速真实验证发送是否成功
-    # 彻底取消原有的硬等待（连贯截图），防止万人大直播间里弹幕一秒就没
+    # 步骤 5: 极速真实验证发送是否成功
     img_after_send = self.adb.screenshot()
     if not self._verify_sent_text(img_after_send, reply_text):
       logger.warning("⚠️ 发送验证失败：OCR 未在屏幕上捕捉到目标文本（%s）。", reply_text[:10])
       return False
 
     # 【第3道 BACK】发送后防御性收起残留键盘/输入框
-    if self.adb.is_physical_device:
-      _safe_back("第3道：发送后防御性收起")
+    _safe_back("第3道：发送后防御性收起")
+
+    return True
+
+  def _send_emulator(self, reply_text: str, chat_pos: tuple) -> bool:
+    """
+    模拟器发送策略 — 纯直线流
+
+    流程：点击聊一聊 → 等待 → 粘贴 → 点击发送 → 验证
+    全程零 BACK 操作：模拟器没有软键盘，按 BACK 就是退出直播间。
+    """
+    # 步骤 1: 点击「聊一聊」
+    self.adb.tap(chat_pos[0], chat_pos[1])
+    time.sleep(1.5)
+    logger.debug("模拟器路线：跳过聊一聊弹出检查，直接进入粘贴步骤")
+
+    # 步骤 2: 调用 UIA2 剪贴板粘贴文字
+    if not self.adb.input_text(reply_text):
+      logger.warning("⚠️ input_text 返回失败")
+      return False
+    time.sleep(0.8)
+
+    # 步骤 3: 点击「发送」按钮
+    img_with_input = self.adb.screenshot()
+    send_keywords = ["发送", "发表"]
+    send_pos = self._find_button_cached_or_ocr(send_keywords, img_with_input)
+    if send_pos:
+      self.adb.tap(send_pos[0], send_pos[1])
+    else:
+      logger.error("🛑 致命拦截：输入内容后，未能通过 OCR 找到「发送/发表」按钮。")
+      return False
+
+    # 步骤 4: 极速真实验证发送是否成功
+    img_after_send = self.adb.screenshot()
+    if not self._verify_sent_text(img_after_send, reply_text):
+      logger.warning("⚠️ 发送验证失败：OCR 未在屏幕上捕捉到目标文本（%s）。", reply_text[:10])
+      return False
+
+    return True
 
     return True
 
