@@ -7,7 +7,8 @@
 3. 编写了 Implementation Plan，计划通过移除 `is_phone` 限制从而还原 2.1mumu 的可用性。
 
 # 下一步具体操作
-等待用户验证通过实现方案后，进入 Execution 节点修改 `core/audio_listener.py`，再实盘跑起来验证。
+代码中已将 `if is_phone:` 的限制暂时移除，并将后台服务重启。目前正在等待用户在 MuMu 模拟器真实直播间进行发声或放歌测试，看是否已经能够正确提取到音频并被 DashScope ASR 识别。
+如果用户反馈可以获取了，说明我们的修复完全切中要害。
 
 # 关键报错和技术决策
 - **关键报错：DashScope ASR 错误: NO_VALID_AUDIO_ERROR (code=44)**：由于 Blackhole 没有抓取到正确的模拟器外放声音，系统一直发静音包被阿里百炼直接拒绝。
