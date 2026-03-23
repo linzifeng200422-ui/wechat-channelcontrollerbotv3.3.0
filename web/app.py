@@ -547,18 +547,22 @@ def _api_start_internal(data):
 
       logging.getLogger('__main__').info("全链路启动完成，正在监听直播声音...")
 
-      # 启动时保存顶部区域基准截图，用于后续检测是否换了直播间
-      _room_ref_top = None
+      # 启动时保存主播头像区域基准截图（灰度），用于 SSIM 换房检测
+      _room_ref_gray = None
       try:
         import numpy as _np
+        from skimage.metrics import structural_similarity as _ssim_func
+        import cv2 as _cv2
         _ref_img = _adb.screenshot()
         if _ref_img is not None:
           _ref_arr = _np.array(_ref_img)
-          # 取顶部 1/5 区域（主播头像/名字/关注按钮）
-          _room_ref_top = _ref_arr[:int(_ref_arr.shape[0] * 0.2), :, :].copy()
-          logging.getLogger('__main__').info("🎯 已保存直播间顶部基准截图，用于换房检测")
-      except Exception:
-        pass
+          _h, _w = _ref_arr.shape[:2]
+          # 只取主播头像/昵称区域（y:5%~15%, x:0~50%），避开弹幕和特效
+          _ref_crop = _ref_arr[int(_h * 0.05):int(_h * 0.15), :int(_w * 0.5), :]
+          _room_ref_gray = _cv2.cvtColor(_ref_crop, _cv2.COLOR_RGB2GRAY).copy()
+          logging.getLogger('__main__').info("🎯 已保存主播头像区域基准截图 (%dx%d 灰度)，用于 SSIM 换房检测", _room_ref_gray.shape[1], _room_ref_gray.shape[0])
+      except Exception as _e:
+        logging.getLogger('__main__').warning("基准截图保存失败: %s", _e)
 
       # start_listening 内部会阻塞，我们同时使用它的外层守护循环抛出无语音时的强制兜底弹幕
       while _bot_running:
