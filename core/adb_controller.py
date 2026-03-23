@@ -99,10 +99,33 @@ class ADBController:
       logger.error("执行 adb devices 出错: %s", e)
     return devices
 
+  # 模拟器品牌指纹表（基于 GitHub 社区方案 + getprop 属性匹配）
+  # 格式：(getprop 属性名, 匹配关键词(小写), 品牌标签)
+  # 为什么用 getprop 而非端口：端口不固定（MuMu 多开会变），属性指纹更可靠
+  _EMULATOR_FINGERPRINTS = [
+    ("ro.product.brand",        "nox",         "夜神模拟器"),
+    ("ro.product.manufacturer", "nox",         "夜神模拟器"),
+    ("ro.nox.version",          "",            "夜神模拟器"),       # 夜神专属属性，存在即命中
+    ("ro.product.brand",        "bluestacks",  "蓝叠模拟器"),
+    ("ro.product.manufacturer", "bluestacks",  "蓝叠模拟器"),
+    ("ro.product.board",        "memu",        "逍遥模拟器"),
+    ("ro.product.manufacturer", "microvirt",   "逍遥模拟器"),
+    ("ro.product.brand",        "netease",     "MuMu 模拟器"),     # MuMu 部分版本
+    ("ro.product.manufacturer", "netease",     "MuMu 模拟器"),
+    ("ro.mumu.version",         "",            "MuMu 模拟器"),     # MuMu 专属属性
+    ("ro.product.manufacturer", "changwan",    "雷电模拟器"),       # 雷电（畅玩）
+    ("ro.product.brand",        "ldinc",       "雷电模拟器"),
+    ("ro.ldplayer.version",     "",            "雷电模拟器"),       # 雷电专属属性
+    ("ro.hardware",             "vbox86",      "通用 VBox 模拟器"),
+    ("ro.hardware",             "goldfish",    "Android AVD"),
+    ("ro.hardware",             "ranchu",      "Android AVD"),
+    ("ro.kernel.qemu",          "1",           "QEMU 模拟器"),
+  ]
+
   @staticmethod
   def get_device_info(device_serial: str) -> dict:
     """
-    通过 ADB 查询设备详细信息（品牌/型号/安卓版本/分辨率）。
+    通过 ADB 查询设备详细信息（品牌/型号/安卓版本/分辨率/模拟器品牌）。
     返回字典，查询失败的字段为空字符串。
     """
     info = {
@@ -112,14 +135,16 @@ class ADBController:
       "android_version": "",
       "sdk_version": "",
       "resolution": "",
-      "device_type": "",  # 物理真机 / 模拟器
+      "device_type": "",      # 物理真机 / 模拟器
+      "emulator_brand": "",   # 具体模拟器品牌（仅模拟器有值）
     }
 
-    # 根据设备地址特征判断类型
+    # 根据设备地址特征初步判断类型
     _emu_prefixes = ("127.0.0.1", "emulator", "localhost", "10.0.2.")
-    info["device_type"] = "模拟器" if any(device_serial.startswith(p) for p in _emu_prefixes) else "物理真机"
+    is_emu_by_addr = any(device_serial.startswith(p) for p in _emu_prefixes)
+    info["device_type"] = "模拟器" if is_emu_by_addr else "物理真机"
 
-    # 批量读取设备属性（合并为一条命令减少延迟）
+    # 批量读取设备属性
     prop_keys = {
       "brand": "ro.product.brand",
       "model": "ro.product.model",
@@ -144,13 +169,31 @@ class ADBController:
         ["adb", "-s", device_serial, "shell", "wm", "size"],
         capture_output=True, text=True, timeout=3
       )
-      # 输出格式：Physical size: 1080x2340
       for line in result.stdout.strip().split("\n"):
         if "size" in line.lower():
           info["resolution"] = line.split(":")[-1].strip()
           break
     except Exception:
       pass
+
+    # 模拟器品牌指纹识别：遍历指纹表逐项检查
+    if is_emu_by_addr:
+      for prop_name, keyword, brand_label in ADBController._EMULATOR_FINGERPRINTS:
+        try:
+          result = subprocess.run(
+            ["adb", "-s", device_serial, "shell", "getprop", prop_name],
+            capture_output=True, text=True, timeout=3
+          )
+          val = result.stdout.strip().lower()
+          if not val:
+            continue
+          # keyword 为空表示"属性存在即命中"（如 ro.nox.version）
+          if keyword == "" or keyword in val:
+            info["emulator_brand"] = brand_label
+            info["device_type"] = brand_label  # 覆盖为具体品牌
+            break
+        except Exception:
+          pass
 
     return info
 

@@ -231,6 +231,8 @@ def api_detect():
     if device:
       result['adb_device'] = device
       result['adb_ok'] = True
+      # 查询设备详细信息（品牌/型号/版本/分辨率/模拟器品牌）
+      result['device_info'] = ADBController.get_device_info(device)
     result['adb_devices'] = all_devices
   except Exception:
     pass
