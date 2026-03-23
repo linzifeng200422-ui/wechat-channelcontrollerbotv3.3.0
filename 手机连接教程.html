@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>视频号场控机器人 — 手机连接教程</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, 'Microsoft YaHei', sans-serif;
+    background: linear-gradient(135deg, #0f0c29, #302b63, #24243e);
+    color: #e0e0e0;
+    min-height: 100vh;
+    padding: 40px 20px;
+  }
+  .container { max-width: 720px; margin: 0 auto; }
+  h1 {
+    text-align: center;
+    font-size: 28px;
+    background: linear-gradient(90deg, #00d2ff, #7b2ffc);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    margin-bottom: 8px;
+  }
+  .subtitle {
+    text-align: center;
+    color: #888;
+    font-size: 14px;
+    margin-bottom: 40px;
+  }
+  .step {
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 16px;
+    padding: 28px 32px;
+    margin-bottom: 20px;
+    position: relative;
+    transition: transform 0.2s, box-shadow 0.2s;
+  }
+  .step:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 32px rgba(123,47,252,0.15);
+  }
+  .step-num {
+    position: absolute;
+    top: -14px;
+    left: 24px;
+    background: linear-gradient(135deg, #7b2ffc, #00d2ff);
+    color: #fff;
+    font-weight: 700;
+    font-size: 14px;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .step h2 { font-size: 18px; color: #fff; margin-bottom: 12px; }
+  .step p { font-size: 15px; line-height: 1.7; color: #bbb; }
+  .step .path {
+    background: rgba(0,210,255,0.1);
+    border: 1px solid rgba(0,210,255,0.2);
+    border-radius: 8px;
+    padding: 10px 16px;
+    margin: 10px 0;
+    font-family: monospace;
+    font-size: 14px;
+    color: #00d2ff;
+  }
+  .highlight { color: #00d2ff; font-weight: 600; }
+  .warn { color: #ff9800; font-weight: 600; }
+  .tips {
+    background: rgba(255,152,0,0.08);
+    border: 1px solid rgba(255,152,0,0.2);
+    border-radius: 12px;
+    padding: 20px 24px;
+    margin-top: 30px;
+  }
+  .tips h3 { color: #ff9800; font-size: 16px; margin-bottom: 10px; }
+  .tips li { font-size: 14px; line-height: 1.8; color: #bbb; margin-left: 20px; }
+  .done-btn {
+    display: block;
+    width: 100%;
+    margin-top: 32px;
+    padding: 16px;
+    background: linear-gradient(135deg, #7b2ffc, #00d2ff);
+    border: none;
+    border-radius: 12px;
+    color: #fff;
+    font-size: 18px;
+    font-weight: 700;
+    cursor: pointer;
+    text-align: center;
+    text-decoration: none;
+    transition: opacity 0.2s;
+  }
+  .done-btn:hover { opacity: 0.85; }
+  .brand-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .brand-tag {
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.15);
+    border-radius: 6px;
+    padding: 4px 12px;
+    font-size: 13px;
+    color: #aaa;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>📱 手机连接教程</h1>
+  <p class="subtitle">按以下步骤操作，只需做一次，以后插上 USB 就能用</p>
+
+  <div class="step">
+    <div class="step-num">1</div>
+    <h2>打开「开发者选项」</h2>
+    <p>进入手机 <span class="highlight">设置 → 关于手机</span></p>
+    <p>找到 <span class="highlight">「版本号」</span>，<span class="warn">连续点击 7 次</span></p>
+    <p>看到提示「您已处于开发者模式」就成功了</p>
+    <div class="brand-list">
+      <span class="brand-tag">小米：设置 → 我的设备 → 全部参数 → MIUI版本</span>
+      <span class="brand-tag">华为：设置 → 关于手机 → 版本号</span>
+      <span class="brand-tag">OPPO/vivo：设置 → 关于手机 → 版本号</span>
+      <span class="brand-tag">三星：设置 → 关于手机 → 软件信息 → 版本号</span>
+    </div>
+  </div>
+
+  <div class="step">
+    <div class="step-num">2</div>
+    <h2>开启「USB 调试」</h2>
+    <p><span class="highlight">设置 → 更多设置（或系统） → 开发者选项</span></p>
+    <p>找到 <span class="highlight">「USB 调试」</span>，打开开关</p>
+    <p class="warn" style="margin-top: 8px;">⚠️ 小米手机还需要额外打开「USB 调试（安全设置）」</p>
+  </div>
+
+  <div class="step">
+    <div class="step-num">3</div>
+    <h2>用 USB 线连接电脑</h2>
+    <p>用 <span class="warn">数据线</span>（不是充电线！）连接手机和电脑</p>
+    <p>手机会弹出两个提示：</p>
+    <div class="path">
+      ✅ 「允许 USB 调试吗？」→ 勾选「始终允许」→ 点确定<br>
+      ✅ 「USB 连接方式」→ 选「文件传输」或「MTP」
+    </div>
+  </div>
+
+  <div class="step">
+    <div class="step-num">4</div>
+    <h2>打开微信进入直播间</h2>
+    <p>在手机上打开微信 → 进入要场控的直播间</p>
+    <p>然后回到电脑，<span class="highlight">重新双击「安装并启动.bat」</span></p>
+  </div>
+
+  <div class="tips">
+    <h3>💡 常见问题</h3>
+    <ul>
+      <li><b>找不到开发者选项？</b> — 先做第 1 步，连点版本号 7 次激活</li>
+      <li><b>手机没弹出 USB 调试授权？</b> — 换一根数据线试试（很多线只能充电不能传数据）</li>
+      <li><b>小米手机连上但控制不了？</b> — 开发者选项里打开「USB 调试（安全设置）」</li>
+      <li><b>想用 WiFi 无线连接？</b> — 详见解压目录里的「真机使用指南.md」</li>
+    </ul>
+  </div>
+
+  <a class="done-btn" href="javascript:window.close()">✅ 我已完成设置，关闭此页面</a>
+</div>
+</body>
+</html>

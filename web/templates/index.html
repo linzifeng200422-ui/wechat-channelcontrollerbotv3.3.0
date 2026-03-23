@@ -1,0 +1,1009 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>零感场控引擎</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+    <!-- 引入 Socket.IO 客户端 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+    <style>
+        :root {
+            /* Vercel/Linear 风格语义色彩体系 */
+            --bg-color: #fafafa;
+            --panel-bg: rgba(255, 255, 255, 0.88);
+            --text-main: #171717;
+            --text-secondary: #737373;
+            --accent-blue: #0066cc;
+            --success-green: #22c55e;
+            --danger-red: #ef4444;
+            --warning-orange: #f59e0b;
+            --border-color: rgba(0, 0, 0, 0.06);
+            --radius-md: 12px;
+            --radius-lg: 16px;
+            --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.04);
+            --shadow-lg: 0 4px 20px rgba(0, 0, 0, 0.06);
+            
+            /* 日志区 - Linear 暗色终端 */
+            --log-bg: #0a0a0a;
+            --log-text: #a1a1aa;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: var(--bg-color);
+            background-image: radial-gradient(circle at 100% 0%, #e8f0fe 0%, transparent 35%), 
+                              radial-gradient(circle at 0% 100%, #fef3f2 0%, transparent 35%);
+            background-attachment: fixed;
+            color: var(--text-main);
+            line-height: 1.5;
+            padding: 20px 16px;
+            min-height: 100vh;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            display: grid;
+            grid-template-columns: 3fr 2fr;
+            grid-template-rows: auto 1fr;
+            gap: 16px;
+            height: calc(100vh - 50px);
+        }
+
+        /* 毛玻璃面板基类 */
+        .glass-panel {
+            background: var(--panel-bg);
+            backdrop-filter: saturate(180%) blur(20px);
+            -webkit-backdrop-filter: saturate(180%) blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.4);
+            border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-lg);
+        }
+
+        /* 顶部状态栏 */
+        .header {
+            grid-column: 1 / -1;
+            padding: 14px 24px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .header-title { 
+            font-size: 24px; 
+            font-weight: 700; 
+            letter-spacing: -0.5px;
+            display: flex; 
+            align-items: center; 
+            gap: 14px; 
+            background: linear-gradient(135deg, #1d1d1f 0%, #434353 100%);
+            -webkit-background-clip: text;
+            background-clip: text;
+            -webkit-text-fill-color: transparent;
+            color: transparent;
+        }
+        .header-title svg { transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
+        .header-title:hover svg { transform: rotate(90deg); }
+        
+        .status-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            padding: 5px 14px;
+            border-radius: 30px;
+            font-size: 12px;
+            font-weight: 600;
+            background: #f2f2f7;
+            color: var(--text-secondary);
+            -webkit-text-fill-color: initial;
+            box-shadow: var(--shadow-sm);
+            font-variant-numeric: tabular-nums;
+            font-family: 'JetBrains Mono', 'Inter', monospace;
+        }
+        .status-badge.running { background: rgba(52, 199, 89, 0.12); color: #248a3d; }
+        .status-badge.stopped { background: rgba(255, 59, 48, 0.08); color: var(--danger-red); }
+        .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 6px currentColor; }
+        .status-badge.running .dot { animation: pulse 1.5s ease-in-out infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; box-shadow: 0 0 8px currentColor; } 50% { opacity: 0.4; box-shadow: 0 0 16px currentColor; } }
+        @keyframes spin { 100% { transform: rotate(360deg); } }
+
+        .btn {
+            border: none;
+            padding: 14px 36px;
+            border-radius: 30px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+            position: relative;
+            overflow: hidden;
+            box-shadow: 0 4px 14px rgba(0,0,0,0.1);
+        }
+        .btn:active { transform: scale(0.96); }
+        
+        .btn-start { 
+            background: linear-gradient(135deg, #34c759 0%, #2fb350 100%); 
+            color: white; 
+        }
+        .btn-start:hover { transform: translateY(-2px); box-shadow: 0 6px 20px rgba(52, 199, 89, 0.3); }
+        .btn-start:disabled { background: #d1d1d6; color: #fff; box-shadow: none; cursor: not-allowed; transform: none; }
+        
+        .btn-stop { 
+            background: linear-gradient(135deg, #ff453a 0%, #ff3b30 100%); 
+            color: white; 
+            display: none; 
+        }
+        .btn-stop:hover { transform: translateY(-2px); box-shadow: 0 6px 20px rgba(255, 59, 48, 0.3); }
+
+        /* 按钮光泽扫过动效 */
+        .btn::after {
+            content: '';
+            position: absolute;
+            top: -50%; left: -60%;
+            width: 40%; height: 200%;
+            background: linear-gradient(90deg, transparent, rgba(255,255,255,0.25), transparent);
+            transform: skewX(-20deg);
+            transition: none;
+            pointer-events: none;
+        }
+        .btn:hover::after {
+            animation: shine-sweep 0.6s ease;
+        }
+        @keyframes shine-sweep { to { left: 140%; } }
+
+        /* 左侧边栏 - 控制台 */
+        .sidebar { 
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            overflow-y: auto; 
+            padding: 22px;
+        }
+        
+        .sidebar h2 { 
+            font-size: 11px; 
+            font-weight: 700; 
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            letter-spacing: 1.2px;
+            margin-bottom: 2px; 
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .info-card {
+            background: rgba(255, 255, 255, 0.6);
+            border: 1px solid var(--border-color);
+            border-radius: 12px;
+            padding: 14px;
+        }
+        .info-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-size: 13px; }
+        .info-row:last-child { margin-bottom: 0; }
+        .info-label { color: var(--text-secondary); font-weight: 500; font-size: 12px; }
+        .info-value { font-weight: 600; display: flex; align-items: center; gap: 5px; color: var(--text-main); font-size: 13px; }
+        .icon-ok { color: var(--success-green); font-weight: bold; }
+        .icon-wait { color: var(--warning-orange); font-weight: 500; display: flex; align-items: center; gap: 6px; }
+
+        .form-group { margin-bottom: 14px; }
+        .form-group label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 8px; color: var(--text-main); }
+        .form-group label small { font-weight: normal; color: var(--text-secondary); font-size: 11px; }
+        .form-control {
+            width: 100%;
+            padding: 12px 16px;
+            border: 1px solid rgba(0,0,0,0.1);
+            border-radius: 12px;
+            font-size: 14px;
+            color: var(--text-main);
+            font-family: inherit;
+            transition: all 0.3s;
+            background: rgba(255,255,255,0.7);
+            box-shadow: inset 0 1px 3px rgba(0,0,0,0.02);
+        }
+        .form-control:focus { 
+            border-color: var(--accent-blue); 
+            outline: none; 
+            background: white; 
+            box-shadow: 0 0 0 4px rgba(0, 102, 204, 0.1); 
+        }
+        textarea.form-control { resize: vertical; min-height: 90px; line-height: 1.6; }
+
+        .slider-group { display: flex; align-items: center; gap: 16px; background: rgba(255,255,255,0.6); padding: 12px 16px; border-radius: 12px; border: 1px solid var(--border-color); }
+        .slider-group input[type="range"] { flex: 1; accent-color: var(--accent-blue); cursor: pointer; }
+        .slider-val { font-size: 15px; font-weight: 700; color: var(--accent-blue); min-width: 30px; text-align: right; }
+
+        /* 高级卡片式策略开关 */
+        .strategy-list { display: grid; gap: 10px; }
+        .strategy-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px 14px;
+            background: white;
+            border-radius: 12px;
+            border: 1px solid rgba(0,0,0,0.04);
+            box-shadow: var(--shadow-sm);
+            transition: all 0.2s;
+        }
+        .strategy-item:hover { box-shadow: 0 4px 12px rgba(0,0,0,0.06); transform: translateY(-1px); }
+        .strategy-info { display: flex; flex-direction: column; gap: 2px; }
+        .strategy-info h3 { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+        .strategy-info p { font-size: 11px; color: var(--text-secondary); line-height: 1.3; }
+        
+        /* 苹果风格 SwitchUI */
+        .switch { position: relative; display: inline-block; width: 50px; height: 28px; flex-shrink: 0; }
+        .switch input { opacity: 0; width: 0; height: 0; }
+        .slider {
+            position: absolute; cursor: pointer;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background-color: #e9e9ea;
+            transition: .4s cubic-bezier(0.25, 0.8, 0.25, 1); 
+            border-radius: 30px;
+            border: 1px solid rgba(0,0,0,0.05);
+        }
+        .slider:before {
+            position: absolute; content: "";
+            height: 24px; width: 24px; left: 2px; bottom: 1px;
+            background-color: white;
+            transition: .4s cubic-bezier(0.25, 0.8, 0.25, 1); 
+            border-radius: 50%;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+        }
+        input:checked + .slider { background-color: var(--success-green); border-color: transparent; }
+        input:checked + .slider:before { transform: translateX(22px); box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+
+        /* 右侧日志 - 终端黑客风格融入现代玻璃拟物 */
+        .log-panel { 
+            display: flex; 
+            flex-direction: column; 
+            overflow: hidden; 
+            background: var(--log-bg); 
+            color: var(--log-text); 
+            border: 1px solid rgba(255,255,255,0.05);
+            padding: 10px 0 0 0;
+            border-radius: var(--radius-lg);
+        }
+        
+        .log-header {
+            padding: 0 14px 8px 14px;
+            border-bottom: 1px solid rgba(255,255,255,0.05);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .log-header h2 { font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.6); letter-spacing: 0.8px; margin: 0; border: none; padding: 0;}
+        
+        .log-clear { 
+            font-size: 10px; color: #555; cursor: pointer; 
+            background: rgba(255,255,255,0.05); padding: 2px 8px; border-radius: 6px;
+            transition: all 0.2s;
+        }
+        .log-clear:hover { background: rgba(255,255,255,0.12); color: #aaa; }
+        
+        .log-container { 
+            flex: 1; 
+            overflow-y: auto; 
+            font-family: 'JetBrains Mono', 'Menlo', 'Monaco', 'Courier New', monospace; 
+            font-size: 10.5px; 
+            line-height: 1.35; 
+            padding: 6px 12px; 
+            scroll-behavior: smooth;
+        }
+        
+        /* 自定义滚动条 */
+        .log-container::-webkit-scrollbar { width: 5px; }
+        .log-container::-webkit-scrollbar-track { background: transparent; }
+        .log-container::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 3px; }
+        .log-container::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.25); }
+
+        .sidebar::-webkit-scrollbar { width: 6px; }
+        .sidebar::-webkit-scrollbar-track { background: transparent; }
+        .sidebar::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.1); border-radius: 4px; }
+
+        .log-line { 
+            margin-bottom: 1px; 
+            padding: 2px 6px; 
+            border-radius: 3px; 
+            word-break: break-all; 
+            display: flex;
+            align-items: flex-start;
+            animation: fadeIn 0.15s ease;
+        }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: translateY(0); } }
+        
+        .log-line:hover { background: rgba(255,255,255,0.03); }
+        
+        .log-time { color: rgba(110,118,129,0.4); margin-right: 6px; flex-shrink: 0; font-size: 9px; padding-top: 1px; font-variant-numeric: tabular-nums; }
+        .log-type-tag { 
+            display: inline-flex; 
+            align-items: center;
+            justify-content: center;
+            min-width: 38px; 
+            border-radius: 3px; 
+            padding: 0px 5px; 
+            font-size: 9px; 
+            margin-right: 6px; 
+            font-weight: 700; 
+            flex-shrink: 0;
+            letter-spacing: 0.2px;
+        }
+        .msg-content { flex: 1; }
+        
+        /* 高级日志着色设计 */
+        .log-info { color: #cccccc; }
+        .log-info .log-type-tag { background: rgba(255,255,255,0.1); color: #aaa; }
+        
+        .log-asr { color: #a5d6ff; }
+        .log-asr .log-type-tag { background: rgba(31, 111, 235, 0.2); color: #79c0ff; border: 1px solid rgba(121, 192, 255, 0.2); }
+        
+        .log-send { color: #7ee787; font-weight: 500; }
+        .log-send .log-type-tag { background: rgba(46, 160, 67, 0.2); color: #7ee787; border: 1px solid rgba(126, 231, 135, 0.2); }
+        
+        .log-silence { color: #d2a8ff; }
+        .log-silence .log-type-tag { background: rgba(137, 87, 229, 0.2); color: #d2a8ff; border: 1px solid rgba(210, 168, 255, 0.2); }
+        
+        .log-dedup { color: #ffbdf6; }
+        .log-dedup .log-type-tag { background: rgba(210, 100, 150, 0.2); color: #ffbdf6; border: 1px solid rgba(255, 189, 246, 0.2); }
+        
+        .log-cmd { color: #58d1c9; font-weight: 500;}
+        .log-cmd .log-type-tag { background: rgba(12, 106, 115, 0.2); color: #58d1c9; border: 1px solid rgba(88, 209, 201, 0.2); }
+        
+        .log-error { color: #ff7b72; font-weight: 500;}
+        .log-error .log-type-tag { background: rgba(248, 81, 73, 0.15); color: #ffa198; border: 1px solid rgba(255, 123, 114, 0.2); }
+
+        /* ===== 入场动画 ===== */
+        .header { animation: slideDown 0.5s ease-out; }
+        .sidebar { animation: slideRight 0.6s ease-out 0.1s both; }
+        .log-panel { animation: slideRight 0.6s ease-out 0.25s both; }
+        @keyframes slideDown { from { opacity: 0; transform: translateY(-20px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes slideRight { from { opacity: 0; transform: translateX(-20px); } to { opacity: 1; transform: translateX(0); } }
+
+        /* ===== 断线警告横幅 ===== */
+        .disconnect-banner {
+            display: none; position: fixed; top: 0; left: 0; right: 0;
+            background: linear-gradient(135deg, #ff3b30, #ff6b5a); color: white;
+            text-align: center; padding: 10px; font-size: 14px; font-weight: 600;
+            z-index: 9999; box-shadow: 0 2px 12px rgba(255,59,48,0.3);
+            animation: slideDown 0.3s ease-out;
+        }
+        .disconnect-banner.show { display: block; }
+
+        /* ===== 日志统计条 — KPI 迷你卡片 ===== */
+        .log-stats {
+            display: flex; gap: 6px; padding: 5px 14px;
+            border-bottom: 1px solid rgba(255,255,255,0.04);
+            font-size: 10px; color: #6e7681;
+        }
+        .log-stats .stat-item { 
+            display: flex; align-items: center; gap: 4px; 
+            background: rgba(255,255,255,0.03); padding: 2px 8px; border-radius: 6px;
+            border: 1px solid rgba(255,255,255,0.03);
+            transition: background 0.2s;
+        }
+        .log-stats .stat-item:hover { background: rgba(255,255,255,0.06); }
+        .log-stats .stat-num { 
+            font-weight: 700; font-size: 11px; font-family: 'JetBrains Mono', monospace; 
+            font-variant-numeric: tabular-nums;
+            transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+        .log-stats .stat-num.bump { transform: scale(1.3); }
+        .log-stats .stat-num.c-green { color: #7ee787; text-shadow: 0 0 8px rgba(126,231,135,0.3); }
+        .log-stats .stat-num.c-blue { color: #79c0ff; text-shadow: 0 0 8px rgba(121,192,255,0.3); }
+        .log-stats .stat-num.c-pink { color: #ffbdf6; text-shadow: 0 0 8px rgba(255,189,246,0.3); }
+        .log-stats .stat-num.c-red { color: #ff7b72; text-shadow: 0 0 8px rgba(255,123,114,0.3); }
+
+        /* ===== 日志筛选按钮 ===== */
+        .log-filters {
+            display: flex; gap: 3px; padding: 4px 14px;
+            border-bottom: 1px solid rgba(255,255,255,0.04);
+            flex-wrap: wrap;
+        }
+        .log-filter-btn {
+            padding: 1px 7px; border-radius: 5px; font-size: 9px;
+            cursor: pointer; border: 1px solid rgba(255,255,255,0.08);
+            background: transparent; color: #555; transition: all 0.2s;
+            font-family: inherit;
+        }
+        .log-filter-btn:hover { background: rgba(255,255,255,0.06); color: #aaa; }
+        .log-filter-btn.active { background: rgba(255,255,255,0.1); color: #ccc; border-color: rgba(255,255,255,0.15); }
+
+        /* ===== 运行锁定遮罩 ===== */
+        .sidebar-lock-overlay {
+            display: none; position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(255,255,255,0.5); backdrop-filter: blur(2px);
+            border-radius: var(--radius-lg); z-index: 10;
+            justify-content: center; align-items: center;
+            font-size: 16px; font-weight: 600; color: var(--text-secondary);
+        }
+        .sidebar-lock-overlay.show { display: flex; }
+        .sidebar { position: relative; }
+
+        /* ===== 响应式 ===== */
+        @media (max-width: 900px) {
+            .container {
+                grid-template-columns: 1fr;
+                grid-template-rows: auto auto 1fr;
+                height: auto; min-height: 100vh;
+            }
+            .header { flex-wrap: wrap; gap: 12px; }
+            .sidebar { max-height: 50vh; }
+            .log-panel { min-height: 400px; }
+        }
+
+        /* ===== Footer ===== */
+        .footer {
+            grid-column: 1 / -1; text-align: center;
+            padding: 14px; font-size: 11px; color: var(--text-secondary);
+            border-top: 1px solid rgba(0,0,0,0.05);
+            letter-spacing: 0.3px;
+        }
+        
+    </style>
+</head>
+<body>
+
+<!-- 断线警告横幅 -->
+<div id="disconnectBanner" class="disconnect-banner">⚠️ 与后端连接已中断，正在重连...</div>
+
+<div class="container">
+    <!-- 顶部 -->
+    <div class="header">
+        <div class="header-title">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" style="flex-shrink:0;"><circle cx="12" cy="12" r="10" stroke="url(#lg1)" stroke-width="2"/><path d="M8 12h8M12 8v8" stroke="url(#lg1)" stroke-width="2" stroke-linecap="round"/><defs><linearGradient id="lg1" x1="0" y1="0" x2="24" y2="24"><stop stop-color="#34c759"/><stop offset="1" stop-color="#0066cc"/></linearGradient></defs></svg>
+            零感场控引擎 v2.0
+            <span id="statusBadge" class="status-badge stopped">
+                <span class="dot"></span><span id="statusText">未启动</span>
+            </span>
+            <span id="stageBadge" class="status-badge" style="display:none; background:#e8f0fe; color:#1967d2;">
+                📍 <span id="stageText">--</span>
+            </span>
+        </div>
+        <div>
+            <button id="btnStart" class="btn btn-start" disabled>初始化中...</button>
+            <button id="btnStop" class="btn btn-stop">🛑 停止场控</button>
+        </div>
+    </div>
+
+    <!-- 左侧参数 -->
+    <div class="sidebar glass-panel">
+        <!-- 运行时锁定遮罩 -->
+        <div id="sidebarLock" class="sidebar-lock-overlay">🔒 场控运行中，配置已锁定</div>
+        <h2>💻 设备与环境 (自动识别)</h2>
+        <div class="info-card">
+            <div class="info-row">
+                <span class="info-label">系统环境</span>
+                <span class="info-value" id="infoOs"><span class="icon-wait">⏳ 检测中...</span></span>
+            </div>
+            <div class="info-row">
+                <span class="info-label">拾音引擎</span>
+                <span class="info-value" id="infoAudio"><span class="icon-wait">⏳ 检测中...</span></span>
+            </div>
+            <div class="info-row" style="margin-top: 14px;">
+                <span class="info-label" style="display:flex;align-items:center;gap:4px;">
+                    ADB 设备
+                    <span id="btnRefreshDevice" style="cursor:pointer;font-size:12px;opacity:0.8;display:inline-block;" onclick="refreshDevices()" title="重新扫描设备">🔄</span>
+                </span>
+                <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px;">
+                    <select id="cfgAdb" class="form-control" style="font-size:12px; padding:6px 10px; width: 170px; cursor:pointer;" onchange="saveConfigDebounced()">
+                        <option value="">⏳ 扫描中...</option>
+                    </select>
+                </div>
+            </div>
+            <div class="info-row" style="margin-top: 14px; border-top: 1px dashed rgba(0,0,0,0.1); padding-top: 14px;">
+                <span class="info-label">本方微信昵称<br><small style="font-size:11px;color:#999;">(防止死循环打自己)</small></span>
+                <input type="text" id="cfgNickname" class="form-control" style="font-size:12px; padding:6px 10px; width: 140px;" placeholder="录入微信号昵称">
+            </div>
+        </div>
+
+        <h2>🎯 直播间业务配置</h2>
+        <div class="form-group">
+            <label>AI 角色设定 <small>(决定发言口吻，如"宝妈"或"新手小白")</small></label>
+            <textarea id="cfgPersona" class="form-control" spellcheck="false"></textarea>
+        </div>
+        
+        <div class="form-group">
+            <label>当前主推商品 <small>(可自动识别或此处手动锁死)</small></label>
+            <input type="text" id="cfgProduct" class="form-control" placeholder="如：蓝色长款羊毛大衣">
+        </div>
+
+        <div class="form-group" style="margin-top: 24px;">
+            <label>弹幕基准冷却时间：<span id="valCooldown">20</span> 秒 <small>(过短易被风控)</small></label>
+            <div class="slider-group">
+                <input type="range" id="cfgCooldown" min="5" max="60" value="20" oninput="document.getElementById('valCooldown').innerText=this.value">
+            </div>
+        </div>
+
+        <div class="form-group" style="margin-top: 16px;">
+            <label>保底互动间隔：<span id="valGuaranteed">0</span> 分钟 <small>(0=关闭，防止主播长时间未说话冷场)</small></label>
+            <div class="slider-group">
+                <input type="range" id="cfgGuaranteed" min="0" max="10" value="0" oninput="document.getElementById('valGuaranteed').innerText=this.value">
+            </div>
+        </div>
+
+        <h2 style="margin-top:16px;">🧠 AI 拟人化行为矩阵</h2>
+        <div class="strategy-list">
+            <div class="strategy-item">
+                <div class="strategy-info">
+                    <h3>⚡ 闪电指令直通</h3>
+                    <p>主播喊"扣1"时，光速跟车不走大模型</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="st_cmd_echo"><span class="slider"></span></label>
+            </div>
+            <div class="strategy-item">
+                <div class="strategy-info">
+                    <h3>🎲 思考延迟抖动</h3>
+                    <p>发言时间±30%波动，打破机器死板节奏</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="st_jitter_delay"><span class="slider"></span></label>
+            </div>
+            <div class="strategy-item">
+                <div class="strategy-info">
+                    <h3>👻 游离态模拟</h3>
+                    <p>看心情偶尔掉线不说话，像极了真实观众</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="st_silence_skip"><span class="slider"></span></label>
+            </div>
+            <div class="strategy-item">
+                <div class="strategy-info">
+                    <h3>♻️ 短时记忆防重</h3>
+                    <p>记住最近说的话，绝不当呆板复读机</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="st_dedup_memory"><span class="slider"></span></label>
+            </div>
+            <div class="strategy-item">
+                <div class="strategy-info">
+                    <h3>🎭 共情情绪桥接</h3>
+                    <p>精准捕获主播激昂或平缓情绪并同频共振</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="st_emotion_follow"><span class="slider"></span></label>
+            </div>
+            <div class="strategy-item">
+                <div class="strategy-info">
+                    <h3>⌨️ 仿生打字微扰</h3>
+                    <p>概率性丢弃标点或加入"啊""呢"，模拟手滑</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="st_typo_humanize"><span class="slider"></span></label>
+            </div>
+            <div class="strategy-item">
+                <div class="strategy-info">
+                    <h3>📱 隔屏感知隔离</h3>
+                    <p>禁止说"好香摸着好软"，只用视觉感官词汇</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="st_screen_aware"><span class="slider"></span></label>
+            </div>
+        </div>
+    </div>
+
+    <!-- 右侧日志 -->
+    <div class="log-panel glass-panel">
+        <div class="log-header">
+            <h2>📟 运行日志终端</h2>
+            <span class="log-clear" onclick="clearLogs()">清空屏幕</span>
+        </div>
+        <!-- 统计条 -->
+        <div class="log-stats">
+            <div class="stat-item">💬 弹幕 <span id="statSend" class="stat-num c-green">0</span></div>
+            <div class="stat-item">🎙️ ASR <span id="statAsr" class="stat-num c-blue">0</span></div>
+            <div class="stat-item">♻️ 拦截 <span id="statDedup" class="stat-num c-pink">0</span></div>
+            <div class="stat-item">❌ 错误 <span id="statError" class="stat-num c-red">0</span></div>
+        </div>
+        <!-- 筛选按钮 -->
+        <div class="log-filters">
+            <button class="log-filter-btn active" data-filter="all">全部</button>
+            <button class="log-filter-btn" data-filter="send">💬 弹幕</button>
+            <button class="log-filter-btn" data-filter="asr">🎙️ ASR</button>
+            <button class="log-filter-btn" data-filter="cmd">⚡ 指令</button>
+            <button class="log-filter-btn" data-filter="error">❌ 错误</button>
+        </div>
+        <div class="log-container" id="logContainer">
+            <div class="log-line log-info"><span class="log-time">--:--:--</span> 等待设备接入...</div>
+        </div>
+    </div>
+    <!-- Footer -->
+    <div class="footer">零感场控引擎 v2.0 · Powered by AI</div>
+</div>
+
+<script>
+    const socket = io();
+    const logContainer = document.getElementById('logContainer');
+    
+    // UI Elements
+    const btnStart = document.getElementById('btnStart');
+    const btnStop = document.getElementById('btnStop');
+    const statusBadge = document.getElementById('statusBadge');
+    const statusText = document.getElementById('statusText');
+    const stageBadge = document.getElementById('stageBadge');
+    const stageText = document.getElementById('stageText');
+    
+    // Status Trackers
+    let isRunning = false;
+    let isAdbOk = false;
+    let lastHeartbeat = Date.now(); // 心跳计时器
+    let adbLost = false; // ADB 掉线标记
+
+    // 日志统计
+    const stats = { send: 0, asr: 0, dedup: 0, error: 0 };
+    let activeFilter = 'all'; // 当前筛选
+
+    // ----- 日志处理 -----
+    const logLabels = {
+        'info': '系统',
+        'asr': '🎙 听',
+        'send': '💬 弹幕',
+        'silence': '👻 沉默',
+        'dedup': '♻️ 拦截',
+        'cmd': '⚡ 直通',
+        'error': '❌ 报错'
+    };
+
+    function appendLog(time, type, msg) {
+        const line = document.createElement('div');
+        line.className = `log-line log-${type}`;
+        line.dataset.type = type;
+        
+        const label = logLabels[type] || '日志';
+        line.innerHTML = `<span class="log-time">${time}</span><span class="log-type-tag">${label}</span><span class="msg-content"></span>`;
+        line.querySelector('.msg-content').textContent = msg;
+        
+        // 筛选可见性
+        if (activeFilter !== 'all' && type !== activeFilter) {
+            line.style.display = 'none';
+        }
+        
+        logContainer.appendChild(line);
+        // Auto scroll
+        if (logContainer.scrollHeight - logContainer.scrollTop - logContainer.clientHeight < 100) {
+            logContainer.scrollTop = logContainer.scrollHeight;
+        }
+        
+        // 保持最多 300 行，减少 DOM 压力
+        while(logContainer.childElementCount > 300) {
+            logContainer.removeChild(logContainer.firstChild);
+        }
+
+        // 更新统计 + 数字弹跳动画
+        if (type in stats) {
+            stats[type]++;
+            const elMap = { send: 'statSend', asr: 'statAsr', dedup: 'statDedup', error: 'statError' };
+            if (elMap[type]) {
+                const el = document.getElementById(elMap[type]);
+                el.textContent = stats[type];
+                el.classList.add('bump');
+                setTimeout(() => el.classList.remove('bump'), 250);
+            }
+        }
+    }
+
+    function clearLogs() {
+        logContainer.innerHTML = '';
+        stats.send = 0; stats.asr = 0; stats.dedup = 0; stats.error = 0;
+        document.getElementById('statSend').textContent = '0';
+        document.getElementById('statAsr').textContent = '0';
+        document.getElementById('statDedup').textContent = '0';
+        document.getElementById('statError').textContent = '0';
+    }
+
+    // ----- WebSocket 事件 -----
+    const disconnectBanner = document.getElementById('disconnectBanner');
+    socket.on('connect', () => {
+        disconnectBanner.classList.remove('show');
+        appendLog(new Date().toLocaleTimeString('en-GB'), 'info', 'WebSocket已连接，等待系统初始化');
+    });
+    socket.on('disconnect', () => {
+        disconnectBanner.classList.add('show');
+        appendLog(new Date().toLocaleTimeString('en-GB'), 'error', '与后端的WebSocket连接中断！');
+    });
+    
+    socket.on('log', (data) => {
+        appendLog(data.time, data.type || 'info', data.msg);
+    });
+
+    socket.on('status', (data) => {
+        isRunning = data.running;
+        updateUIState();
+    });
+
+    socket.on('stage', (data) => {
+        stageBadge.style.display = 'inline-flex';
+        stageText.textContent = data.stage;
+    });
+
+    socket.on('asr', (data) => {
+        // 如果有商品更新也可以在这里捕捉
+    });
+
+    // ----- 心跳监听：初始化后每 5 秒收到，超 15 秒未收到则告警 -----
+    // 本地修改保护窗口：用户手动拨动开关后 3 秒内，心跳不覆盖策略状态
+    let lastStrategyLocalEdit = 0;
+    
+    socket.on('heartbeat', (data) => {
+        lastHeartbeat = Date.now();
+        // 同步运行状态（防异步对账）
+        if (data.running !== isRunning) {
+            isRunning = data.running;
+            updateUIState();
+        }
+        
+        // 策略同步：仅在用户最近 3 秒内没有手动操作时才从后端同步
+        if (data.strategies && (Date.now() - lastStrategyLocalEdit > 3000)) {
+            Object.keys(data.strategies).forEach(key => {
+                const cb = document.getElementById('st_' + key);
+                if (cb && cb.checked !== data.strategies[key]) {
+                    cb.checked = data.strategies[key];
+                }
+            });
+        }
+        // ADB 存活状态
+        if (isRunning && !data.adb_alive && !adbLost) {
+            adbLost = true;
+            disconnectBanner.textContent = '⚠️ ADB 连接已断开，请检查模拟器状态！';
+            disconnectBanner.classList.add('show');
+            appendLog(data.time, 'error', 'ADB 模拟器连接已断开！弹幕发送将失败。');
+        } else if (data.adb_alive && adbLost) {
+            adbLost = false;
+            disconnectBanner.classList.remove('show');
+            appendLog(data.time, 'info', 'ADB 连接已恢复 ✅');
+        }
+        // 更新运行时长显示
+        if (data.uptime > 0) {
+            const m = Math.floor(data.uptime / 60);
+            const s = data.uptime % 60;
+            statusText.textContent = `运行中 ${m}:${s.toString().padStart(2,'0')}`;
+        }
+    });
+
+    // ADB 掉线专用事件
+    socket.on('adb_lost', (data) => {
+        if (!adbLost) {
+            adbLost = true;
+            disconnectBanner.textContent = '⚠️ ' + data.msg;
+            disconnectBanner.classList.add('show');
+            appendLog(data.time, 'error', data.msg);
+        }
+    });
+
+    // 心跳超时检测：每 5 秒检查，超 15 秒无心跳则提示后端可能崩溃
+    setInterval(() => {
+        if (Date.now() - lastHeartbeat > 15000 && isRunning) {
+            appendLog(new Date().toLocaleTimeString('en-GB'), 'error', '⚠️ 超过 15 秒未收到后端心跳，服务可能已崩溃');
+        }
+    }, 5000);
+
+    // ----- API 交互 -----
+
+    // 1. 获取检测状态
+    async function loadDetection() {
+        try {
+            const res = await fetch('/api/detect');
+            const data = await res.json();
+            
+            // 填充静态数据
+            document.getElementById('infoOs').innerHTML = `<span class="icon-ok">✓</span> ${data.os_display}`;
+            document.getElementById('infoAudio').innerHTML = `<span class="icon-ok">✓</span> ${data.audio_engine === 'sck' ? 'ScreenCaptureKit (内录)' : 'WASAPI (内录)'}`;
+            
+            // ADB
+            isAdbOk = data.adb_ok;
+            const selectEl = document.getElementById('cfgAdb');
+            selectEl.innerHTML = '';
+            
+            if (data.adb_ok && data.adb_devices && data.adb_devices.length > 0) {
+                data.adb_devices.forEach(dev => {
+                    const opt = document.createElement('option');
+                    opt.value = dev;
+                    opt.textContent = dev.includes('127.0.0.1') || dev.includes('emulator') || dev.includes('localhost') ? `📱 ${dev} (模拟器)` : `📱 ${dev} (实机)`;
+                    if (dev === data.adb_device) opt.selected = true;
+                    selectEl.appendChild(opt);
+                });
+                
+                if (data.adb_device && !data.adb_devices.includes(data.adb_device)) {
+                    const opt = document.createElement('option');
+                    opt.value = data.adb_device;
+                    opt.textContent = `📱 ${data.adb_device} (离线缓存)`;
+                    opt.selected = true;
+                    selectEl.appendChild(opt);
+                }
+                
+                appendLog(new Date().toLocaleTimeString('en-GB'), 'info', `✔️ 自动挂载优选设备: ${data.adb_device}`);
+            } else {
+                const opt = document.createElement('option');
+                opt.value = "";
+                opt.textContent = "❌ 未检测到在线设备";
+                selectEl.appendChild(opt);
+                appendLog(new Date().toLocaleTimeString('en-GB'), 'error', '⚠️ 无法自动找到任何 ADB 设备，请确保已连接手机或模拟器！');
+            }
+
+            // 表单赋值
+            if(data.bot_nickname) document.getElementById('cfgNickname').value = data.bot_nickname;
+            document.getElementById('cfgPersona').value = data.bot_persona;
+            document.getElementById('cfgProduct').value = data.product_info;
+            document.getElementById('cfgCooldown').value = data.reply_cooldown;
+            document.getElementById('valCooldown').innerText = data.reply_cooldown;
+            
+            if(data.guaranteed_reply_mins !== undefined) {
+                document.getElementById('cfgGuaranteed').value = data.guaranteed_reply_mins;
+                document.getElementById('valGuaranteed').innerText = data.guaranteed_reply_mins;
+            }
+
+            // 策略开关赋值
+            for(let key in data.strategies) {
+                let el = document.getElementById(`st_${key}`);
+                if(el) el.checked = data.strategies[key];
+            }
+
+            // 恢复运行状态（解决页面刷新后状态丢失）
+            if (data.running) {
+                isRunning = true;
+                appendLog(new Date().toLocaleTimeString('en-GB'), 'info', '检测到场控正在运行中，已恢复连接');
+            }
+
+            updateUIState();
+            
+        } catch (e) {
+            console.error(e);
+            appendLog(new Date().toLocaleTimeString('en-GB'), 'error', '❌ 获取环境数据失败，后端未启动或网络异常');
+        }
+    }
+
+    // 独立刷新动作
+    async function refreshDevices() {
+        if(isRunning) {
+            appendLog(new Date().toLocaleTimeString('en-GB'), 'error', '⚠️ 机器人运行中，不允许重新扫描切换设备，请先停止！');
+            return;
+        }
+        const btn = document.getElementById('btnRefreshDevice');
+        btn.style.animation = 'spin 1s linear infinite';
+        appendLog(new Date().toLocaleTimeString('en-GB'), 'info', '🔄 正在全盘扫描 ADB 设备...');
+        await loadDetection();
+        btn.style.animation = 'none';
+    }
+
+    // 2. 交互动作启停控制
+    btnStart.onclick = async () => {
+        // 收集配置
+        const configParams = {
+            adb_device: document.getElementById('cfgAdb').value,
+            bot_nickname: document.getElementById('cfgNickname').value,
+            bot_persona: document.getElementById('cfgPersona').value,
+            product_info: document.getElementById('cfgProduct').value,
+            reply_cooldown: parseInt(document.getElementById('cfgCooldown').value),
+            guaranteed_reply_mins: parseInt(document.getElementById('cfgGuaranteed').value),
+            strategies: {
+                cmd_echo: document.getElementById('st_cmd_echo').checked,
+                jitter_delay: document.getElementById('st_jitter_delay').checked,
+                silence_skip: document.getElementById('st_silence_skip').checked,
+                dedup_memory: document.getElementById('st_dedup_memory').checked,
+                emotion_follow: document.getElementById('st_emotion_follow').checked,
+                typo_humanize: document.getElementById('st_typo_humanize').checked,
+                screen_aware: document.getElementById('st_screen_aware').checked,
+            }
+        };
+
+        if(!configParams.adb_device) { alert('请输入 ADB 设备地址'); return; }
+        if(!configParams.bot_nickname) { alert('请输入你要过滤的本人微信昵称'); return; }
+
+        btnStart.disabled = true;
+        btnStart.innerText = '启动中...';
+
+        try {
+            // 先保存配置（API端顺便写回.env）
+            await fetch('/api/config', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(configParams)
+            });
+
+            // 再下发启动命令
+            const res = await fetch('/api/start', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(configParams) // 把内存参数传下去
+            });
+            const data = await res.json();
+            if (data.error) {
+                alert('启动失败：' + data.error);
+                btnStart.disabled = false;
+                btnStart.innerText = '启动场控';
+            }
+        } catch (e) {
+            alert('网络异常：' + e);
+            btnStart.disabled = false;
+            btnStart.innerText = '启动场控';
+        }
+    };
+
+    btnStop.onclick = async () => {
+        btnStop.disabled = true;
+        try {
+            await fetch('/api/stop', { method: 'POST' });
+        } catch(e) {}
+    };
+
+    // ----- UI 状态机 -----
+    function updateUIState() {
+        if (isRunning) {
+            btnStart.style.display = 'none';
+            btnStop.style.display = 'block';
+            btnStop.disabled = false;
+            
+            statusBadge.className = 'status-badge running';
+            statusText.textContent = '运行中';
+            
+            // 锁定表单 + 显示锁定遮罩
+            document.querySelectorAll('.sidebar input, .sidebar textarea').forEach(el => el.disabled = true);
+            document.getElementById('sidebarLock').classList.add('show');
+        } else {
+            btnStart.style.display = 'block';
+            btnStart.innerText = '🚀 启动场控';
+            btnStart.disabled = (!isAdbOk && !document.getElementById('cfgAdb').value);
+            btnStop.style.display = 'none';
+            
+            statusBadge.className = 'status-badge stopped';
+            statusText.textContent = '已停止';
+            stageBadge.style.display = 'none';
+            
+            // 解锁表单 + 隐藏锁定遮罩
+            document.querySelectorAll('.sidebar input, .sidebar textarea').forEach(el => el.disabled = false);
+            document.getElementById('sidebarLock').classList.remove('show');
+        }
+    }
+
+    // 初始化下拉时输入框也能解禁 Start
+    document.getElementById('cfgAdb').addEventListener('input', () => {
+        if(!isRunning) btnStart.disabled = !document.getElementById('cfgAdb').value;
+    });
+
+    // 页面加载触发
+    loadDetection();
+
+    // ----- 策略开关实时保存：变化即刻同步后端，防心跳覆盖 -----
+    const strategyIds = ['st_cmd_echo','st_jitter_delay','st_silence_skip','st_dedup_memory','st_emotion_follow','st_typo_humanize','st_screen_aware'];
+    strategyIds.forEach(sid => {
+        const el = document.getElementById(sid);
+        if (el) {
+            el.addEventListener('change', async () => {
+                // 标记本地刚修改，3 秒内心跳不准覆盖
+                lastStrategyLocalEdit = Date.now();
+                // 收集当前所有策略状态
+                const strategies = {};
+                strategyIds.forEach(s => {
+                    const key = s.replace('st_', '');
+                    strategies[key] = document.getElementById(s).checked;
+                });
+                // 立即保存到后端
+                try {
+                    await fetch('/api/config', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({ strategies })
+                    });
+                } catch(e) { console.error('策略保存失败:', e); }
+            });
+        }
+    });
+
+    // ----- 日志筛选功能 -----
+    document.querySelectorAll('.log-filter-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.log-filter-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            activeFilter = btn.dataset.filter;
+            // 显示/隐藏已有日志行
+            logContainer.querySelectorAll('.log-line').forEach(line => {
+                if (activeFilter === 'all' || line.dataset.type === activeFilter) {
+                    line.style.display = '';
+                } else {
+                    line.style.display = 'none';
+                }
+            });
+        });
+    });
+
+</script>
+
+</body>
+</html>

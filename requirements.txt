@@ -1,0 +1,16 @@
+easyocr
+flask
+flask-socketio
+openai
+python-dotenv
+Pillow
+requests
+cryptography
+dashscope
+numpy
+funasr
+sounddevice
+torch
+torchaudio
+modelscope
+soundcard
