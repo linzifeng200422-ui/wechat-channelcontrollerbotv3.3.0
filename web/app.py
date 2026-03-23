@@ -601,7 +601,7 @@ def _api_start_internal(data):
               _results = _reader.readtext(_crop)
               _texts = [t[1].strip() for t in _results if t[2] > 0.3]
               _all_text = ' '.join(_texts)
-              _live_keywords = ['聊一聊', '说点什么', '参与讨论', '写评论', '礼物', '分享']
+              _live_keywords = ['聊一聊', '说点什么', '参与讨论', '写评论', '礼物', '分享', '购物车']
               return any(kw in _all_text for kw in _live_keywords)
 
             _exit_img = _adb.screenshot()
@@ -616,7 +616,7 @@ def _api_start_internal(data):
                 _adb.tap(_w // 2, _h // 2)
                 logging.getLogger('__main__').info("退出检测：底部特征未命中，点击屏幕唤醒弹幕后重试...")
                 import time as _t
-                _t.sleep(1.0)
+                _t.sleep(2.0)  # 等待 UI 渲染完毕后再 OCR，避免击穿动画过程
                 # 重新截图 OCR
                 _exit_img2 = _adb.screenshot()
                 if _exit_img2 is not None:
@@ -629,8 +629,8 @@ def _api_start_internal(data):
                 logging.getLogger('__main__').warning(
                   "⚠️ 退出检测：仍未找到特征关键词（连续第 %d 次）", run_bot._exit_miss_count)
 
-              if run_bot._exit_miss_count >= 3:
-                logging.getLogger('__main__').error("🚪 检测到连续 3 次无直播间特征，自动停止机器人！")
+              if run_bot._exit_miss_count >= 5:
+                logging.getLogger('__main__').error("🚪 检测到连续 5 次无直播间特征，自动停止机器人！")
                 socketio.emit('room_changed', {
                   'time': time.strftime('%H:%M:%S'),
                   'msg': '🚪 检测到已退出直播间，机器人已自动停止'
