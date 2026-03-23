@@ -14,7 +14,7 @@ except ImportError as e:
     sys.exit(1)
 
 def main():
-    print("加载 v2.2 配置文件...")
+    print("加载 v2.2.1 配置文件...")
     config = AppConfig.from_env()
     print("正在连接 ADB...")
     try:
