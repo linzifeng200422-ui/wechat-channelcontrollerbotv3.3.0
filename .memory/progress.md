@@ -13,6 +13,7 @@
 - [x] v2.2 版本稳定性收尾（应对极端情况如长时间无音频、网络断连等兜底策略验证）。
   - 已完成 5 分钟专项测试并修复了由于 ADB/网络波动的 `image file is truncated` 错误。
   - 修复了模拟器上错误执行 `scrcpy` 导致的 `NO_VALID_AUDIO_ERROR` 识别错误，并加固了 `scrcpy` 真机的离线自动拉起功能。
+  - 已完成第二次深度 5 分钟复测，确认 `image file is truncated` 抛错清零，模拟器正确进入了 `sounddevice` 分支保护。
 - [ ] 确保在真实手机及各大主流安卓模拟器（如 MuMu）上获得严格一致的体验。
 
 ## 待办列表 (Backlog)
