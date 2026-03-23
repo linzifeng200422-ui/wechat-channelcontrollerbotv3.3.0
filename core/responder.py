@@ -511,6 +511,46 @@ class Responder:
 
     return None
 
+  def _verify_sent_text(self, img, target_text: str) -> bool:
+    """真实文本验证：在屏幕中下部扫描弹幕列表，确认发送的文本已上屏"""
+    if img is None:
+      return False
+    try:
+      reader = self._ensure_ocr()
+      arr = np.array(img)
+      h, w = arr.shape[:2]
+      
+      # 取屏幕高度 40% ~ 90% 的区域扫描，避开顶部和底部的输入法区域
+      crop_y_start = int(h * 0.4)
+      crop_y_end = int(h * 0.9)
+      cropped = arr[crop_y_start:crop_y_end, :, :]
+      
+      results = reader.readtext(cropped)
+      
+      import re
+      def clean(t):
+        return re.sub(r'[^\w\u4e00-\u9fa5]', '', t)
+        
+      clean_target = clean(target_text)
+      if not clean_target:
+        return True  # 全是标点符号等视为放行
+        
+      for (bbox, text, conf) in results:
+        if conf < 0.3:
+          continue
+        clean_t = clean(text)
+        
+        # 匹配策略：OCR 文本包含目标文字
+        if clean_target in clean_t:
+          logger.debug("✅ OCR 真实验证成功: 已捕捉到上屏文本 '%s' (识别原文: %s)", target_text, text)
+          return True
+          
+      logger.debug("OCR 验证未在当前屏幕捕捉到: '%s'", target_text)
+      return False
+    except Exception as e:
+      logger.debug("OCR 验证异常: %s", e)
+      return False
+
   def _try_click_suggestion(self) -> bool:
     """
     扫描直播间底部的推荐弹幕气泡并随机点击一个。
@@ -668,13 +708,13 @@ class Responder:
       logger.debug("OCR 未找到「发送」，降级到坐标 (%d,%d) 并加入缓存", sx, sy)
       self._cached_pos["发送"] = (sx, sy)
       self.adb.tap(sx, sy)
-    time.sleep(1.0)
 
-    # 步骤 6: 验证发送是否成功
-    time.sleep(0.5)
+    # 步骤 6: 真实验证发送是否成功
+    # 尽可能快的截图，防止万人直播间弹幕被瞬间刷走
+    time.sleep(0.3)
     img_after_send = self.adb.screenshot()
-    if not _screen_changed(img_before, img_after_send):
-      logger.warning("⚠️ 发送失败：界面对比无变化，消息未发出")
+    if not self._verify_sent_text(img_after_send, reply_text):
+      logger.warning("⚠️ 发送验证失败：OCR 未在屏幕上捕捉到目标文本（%s）。", reply_text[:10])
       return False
 
     # 【第3道 BACK】发送后防御性收起残留键盘/输入框
