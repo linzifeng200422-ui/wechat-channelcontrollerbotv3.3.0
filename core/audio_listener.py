@@ -329,6 +329,11 @@ class AudioListener:
                             asr_callback_ref.callback(text)
 
             def on_error(self, result):
+                # code=44 是 NO_VALID_AUDIO_ERROR：静音时阿里百炼的正常行为，不计入失败
+                if getattr(result, 'status_code', None) == 44:
+                    logger.debug("DashScope 静音断连(code=44)，3s 后自动重连（不计失败）")
+                    self.connected = False  # 触发外层重连，但不标记为 error
+                    return
                 self.error_occurred = True
                 logger.warning("DashScope ASR 错误: %s (code=%s)",
                                result.message, result.status_code)
