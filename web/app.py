@@ -597,8 +597,10 @@ def _api_start_internal(data):
              ).start()
 
         # ===== 退出直播间自动停止 =====
-        # 每 30 秒截图检测一次，如果连续 2 次都找不到直播间特征元素（聊一聊/说点什么），
-        # 则说明已经不在直播间了，自动停止机器人
+        # 三重检测机制：OCR 底部关键词 + 顶部像素变化 + Activity 二次验证
+        # 为什么需要 Activity 验证：直播间弹幕区域可能因产品特写镜头而暂时隐藏，
+        # 此时 OCR 找不到「聊一聊」等关键词，但 Activity 仍然是直播间。
+        # 仅当 Activity 也确认离开直播间时才真正停止。
         if not hasattr(run_bot, '_exit_check_time'):
           run_bot._exit_check_time = now
           run_bot._exit_miss_count = 0
@@ -634,10 +636,39 @@ def _api_start_internal(data):
               if _bottom_ok and not _top_changed:
                 run_bot._exit_miss_count = 0  # 还在原来的直播间
               else:
-                run_bot._exit_miss_count += 1
-                _reason = '换了直播间' if _top_changed else '未检测到直播间特征'
-                logging.getLogger('__main__').warning("⚠️ %s（连续第 %d 次）", _reason, run_bot._exit_miss_count)
-              if run_bot._exit_miss_count >= 2:
+                # ===== Activity 二次验证：防止弹幕隐藏导致误停 =====
+                # 用 dumpsys activity 检查当前 Activity 是否仍在微信直播间
+                _activity_in_live = False
+                try:
+                  import subprocess as _sp_exit
+                  _act_result = _sp_exit.run(
+                    ['adb', '-s', _adb.device, 'shell',
+                     'dumpsys', 'activity', 'activities'],
+                    capture_output=True, text=True, timeout=3
+                  )
+                  # 微信直播间观众端的 Activity 关键词
+                  _live_activity_keywords = ['FinderLive', 'FinderFeed', 'finder.feed']
+                  if any(kw in _act_result.stdout for kw in _live_activity_keywords):
+                    _activity_in_live = True
+                except Exception:
+                  pass
+
+                if _activity_in_live and not _top_changed:
+                  # Activity 仍在直播间，只是弹幕暂时隐藏（产品特写等场景）
+                  # 降权计分：0.5 而非 1，给予更多容忍空间
+                  run_bot._exit_miss_count += 0.5
+                  logging.getLogger('__main__').info(
+                    "ℹ️ OCR 未检测到底部关键词，但 Activity 仍在直播间（弹幕可能暂时隐藏），降权计分 %.1f/4",
+                    run_bot._exit_miss_count
+                  )
+                else:
+                  run_bot._exit_miss_count += 1
+                  _reason = '换了直播间' if _top_changed else '未检测到直播间特征且 Activity 已离开'
+                  logging.getLogger('__main__').warning("⚠️ %s（连续第 %d 次）", _reason, int(run_bot._exit_miss_count))
+
+              # 阈值从 2 提升到 4：纯 Activity 降权需要 8 轮（4 分钟）才触发
+              # Activity 也确认离开时只需 4 轮（2 分钟）
+              if run_bot._exit_miss_count >= 4:
                 _stop_reason = '换了直播间' if _top_changed else '未检测到直播间特征'
                 logging.getLogger('__main__').error("🚪 检测到已退出直播间（%s），自动停止机器人！", _stop_reason)
                 socketio.emit('room_changed', {
