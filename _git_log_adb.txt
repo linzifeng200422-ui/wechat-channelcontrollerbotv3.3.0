@@ -1,0 +1,300 @@
+commit 1b0dbfcb6a2dc26f49a9ae6b5edfd3eab3a91496
+Author: linzifeng200422-ui <linzifeng200422@gmail.com>
+Date:   Mon Mar 23 15:30:53 2026 +0800
+
+    自动同步: 2026-03-23 15:30:53
+
+diff --git a/core/adb_controller.py b/core/adb_controller.py
+new file mode 100644
+index 0000000..a247dfc
+--- /dev/null
++++ b/core/adb_controller.py
+@@ -0,0 +1,573 @@
++"""
++adb_controller.py — 纯 ADB + UIA2 HTTP 控制器
++
++- ADB：截图、触屏点击、按键
++- UIA2 HTTP API：仅用于中文输入（set_clipboard + PASTE keyevent）
++  通过 am instrument 直接启动 UIA2 server，无需 Node.js/Appium
++
++依赖：仅需 adb + requests，零额外服务
++APK 自动安装：首次运行时检测设备是否已装 UIA2 server，未装则自动从 apk/ 目录安装
++"""
++import base64
++import io
++import os
++import random
++import subprocess
++import threading
++import time
++from pathlib import Path
++
++import requests
++from PIL import Image
++
++from config.settings import AppConfig
++from utils.logger import setup_logger
++
++logger = setup_logger(__name__)
++
++# UIA2 server 端口（设备端 6790，转发到本地）
++_UIA2_LOCAL_PORT = 16790
++_UIA2_DEVICE_PORT = 6790
++_UIA2_BASE_URL = f"http://127.0.0.1:{_UIA2_LOCAL_PORT}/wd/hub"
++_UIA2_INSTRUMENT = (
++  "io.appium.uiautomator2.server.test"
++  "/androidx.test.runner.AndroidJUnitRunner"
++)
++# APK 文件路径（相对于项目根目录）
++_APK_DIR = Path(__file__).parent.parent / "apk"
++_REQUIRED_PACKAGES = [
++  ("io.appium.uiautomator2.server", "uia2-server.apk"),
++  ("io.appium.uiautomator2.server.test", "uia2-server-test.apk"),
++  ("io.appium.settings", "appium-settings.apk"),
++]
++
++
++class ADBController:
++  """纯 ADB + UIA2 HTTP 控制器，无需 Appium/Node.js"""
++
++  @staticmethod
++  def auto_detect_device(preferred_device: str = None) -> str:
++    """
++    智能推断最合适的 ADB 设备地址，带常见模拟器端口的主动嗅探。
++    """
++    # 常见模拟器默认端口：MuMu12, MuMu旧版, 雷电/蓝叠, 夜神
++    common_ports = ["127.0.0.1:16384", "127.0.0.1:7555", "127.0.0.1:5555", "127.0.0.1:62001"]
++    if preferred_device and preferred_device not in common_ports:
++      common_ports.insert(0, preferred_device)
++
++    # 发起一轮静默探测连接（速度极快，本地拒绝连接瞬间返回）
++    for port in common_ports:
++      try:
++        subprocess.run(["adb", "connect", port], capture_output=True, timeout=1)
++      except Exception:
++        pass
++
++    devices = ADBController.get_all_online_devices()
++
++    if not devices:
++      return ""
++
++    if len(devices) == 1:
++      return devices[0]
++
++    if preferred_device and preferred_device in devices:
++      return preferred_device
++
++    # 多个设备时，优先实体机（不是 localhost 等模拟器特征）
++    physical_devices = [
++      d for d in devices
++      if not (d.startswith("127.0.0.1") or d.startswith("emulator") or d.startswith("localhost") or d.startswith("10.0.2."))
++    ]
++    if physical_devices:
++      return physical_devices[0]
++
++    # 实在不行返回首个
++    return devices[0]
++
++  @staticmethod
++  def get_all_online_devices() -> list:
++    """获取所有当前在线的 device 列表"""
++    devices = []
++    try:
++      result = subprocess.run(["adb", "devices"], capture_output=True, timeout=5, text=True)
++      lines = result.stdout.strip().split('\n')
++      for line in lines[1:]:
++        parts = line.strip().split()
++        if len(parts) == 2 and parts[1] == 'device':
++          devices.append(parts[0])
++    except Exception as e:
++      logger.error("执行 adb devices 出错: %s", e)
++    return devices
++
++  def __init__(self, config: AppConfig = None):
++    if config is None:
++      # 如果没有传入 config，则从环境变量加载
++      config = AppConfig.from_env()
++    self.config = config
++
++    # 如果配置值为默认的 16384 或为空，优先尝试自动提取有效真实地址
++    # 智能诊断在线设备
++    self.device = self.config.ADB_DEVICE
++    auto_dev = self.auto_detect_device(preferred_device=self.device)
++    if auto_dev:
++      if self.device != auto_dev:
++        logger.info("自动检测并切换到可用在线设备: %s (原配置: %s)", auto_dev, self.device)
++      self.device = auto_dev
++    else:
++      if not hasattr(self, 'device') or not self.device:
++        self.device = "127.0.0.1:16384"
++        logger.warning("未能自动检测到在线设备，使用默认地址: %s", self.device)
++        
++    self._adb_prefix = ["adb", "-s", self.device]
++    self._uia2_session_id = None
++    self._uia2_proc = None        # am instrument 后台进程
++    self._uia2_heartbeat_thread = None  # session 心跳保活线程
++
++    if not self.is_alive():
++      logger.error("ADB 设备 %s 不可达，请检查 MuMu 和 adb connect", self.device)
++      raise ConnectionError(f"ADB 设备 {self.device} 不可达")
++    logger.info("ADB 连接成功: %s", self.device)
++
++    # 根据设备地址特征自动判断是否为真实物理手机（非模拟器）
++    _emu_prefixes = ("127.0.0.1", "emulator", "localhost", "10.0.2.")
++    self.is_physical_device = not any(self.device.startswith(p) for p in _emu_prefixes)
++    logger.info("设备类型: %s", "物理真机" if self.is_physical_device else "模拟器")
++
++    # 首次运行检查并安装 UIA2 APK
++    self._ensure_apk_installed()
++
++  # ==================== ADB 基础方法 ====================
++
++  def _run(self, args, timeout=10):
++    """执行 ADB 命令，返回 stdout bytes"""
++    cmd = self._adb_prefix + args
++    try:
++      result = subprocess.run(cmd, capture_output=True, timeout=timeout)
++      return result.stdout
++    except subprocess.TimeoutExpired:
++      logger.warning("ADB 命令超时: %s", " ".join(args[:3]))
++      return b""
++    except Exception as e:
++      logger.error("ADB 命令异常: %s", e)
++      return b""
++
++  def _run_text(self, args, timeout=10):
++    """执行 ADB 命令，返回 stdout 文本"""
++    return self._run(args, timeout).decode("utf-8", errors="replace").strip()
++
++  def is_alive(self) -> bool:
++    """检测 ADB 设备是否连接"""
++    out = self._run_text(["get-state"], timeout=5)
++    return out == "device"
++
++  def screenshot(self) -> Image.Image:
++    """通过 ADB 截图，返回 PIL Image（内存中）"""
++    # adb screencap 实测需要 10-12 秒（MuMu 模拟器），timeout 必须 > 12
++    png_data = self._run(["exec-out", "screencap", "-p"], timeout=20)
++    if not png_data or len(png_data) < 100:
++      logger.warning("截图数据异常，大小: %d bytes", len(png_data))
++      return None
++    try:
++      return Image.open(io.BytesIO(png_data))
++    except Exception as e:
++      logger.error("截图解析失败: %s", e)
++      return None
++
++  def tap(self, x: int, y: int):
++    """触屏点击 (使用短时 swipe 模拟真实触控，防屏蔽)
++    
++    自动添加 ±5px 随机偏移，模拟真人手指不精确点击
++    """
++    # 防封：每次点击加 ±5px 随机偏移，避免机器级精度暴露自动化
++    dx = random.randint(-5, 5)
++    dy = random.randint(-5, 5)
++    x2, y2 = max(0, x + dx), max(0, y + dy)
++    self._run(["shell", "input", "swipe", str(x2), str(y2), str(x2), str(y2), "50"])
++
++  def press_enter(self):
++    """按回车键"""
++    self._run(["shell", "input", "keyevent", "66"])
++
++  def press_back(self):
++    """按返回键"""
++    self._run(["shell", "input", "keyevent", "4"])
++
++  # ==================== APK 自动安装 ====================
++
++  def _ensure_apk_installed(self):
++    """
++    检查 UIA2 server APK 是否已安装，未安装则自动安装
++
++    新用户首次使用时会自动安装。安装完成后写入缓存标记，
++    后续启动直接跳过 pm list packages（避免每次启动 20s 阻塞）
++    """
++    # 读取缓存标记：APK 已安装时直接跳过（pm list packages 很慢）
++    _cache_file = Path(__file__).parent.parent / ".uia2_installed"
++    if _cache_file.exists():
++      return
++
++    # 首次检测
++    logger.info("首次运行，检测 UIA2 APK 安装状态...")
++    installed = self._run_text(["shell", "pm", "list", "packages"], timeout=25)
++    missing = []
++    for pkg, apk_file in _REQUIRED_PACKAGES:
++      if f"package:{pkg}" not in installed:
++        missing.append((pkg, apk_file))
++
++    if not missing:
++      # 全部已安装，写入缓存标记，后续跳过
++      _cache_file.touch()
++      return
++
++    logger.info("正在安装必要组件（共 %d 个）...", len(missing))
++    all_ok = True
++    for pkg, apk_file in missing:
++      apk_path = _APK_DIR / apk_file
++      if not apk_path.exists():
++        logger.error("APK 文件缺失: %s", apk_path)
++        all_ok = False
++        continue
++      logger.info("安装 %s ...", pkg)
++      result = self._run_text(
++        ["install", "-r", "-g", str(apk_path)], timeout=60
++      )
++      if "Success" in result:
++        logger.info("✅ %s 安装成功", pkg)
++      else:
++        logger.error("❌ %s 安装失败: %s", pkg, result[:100])
++        all_ok = False
++
++    if all_ok:
++      # 所有 APK 安装成功，写入缓存标记，后续跳过检测
++      _cache_file.touch()
++      logger.info("UIA2 APK 安装完成，已写入缓存标记 .uia2_installed")
++
++
++  # ==================== UIA2 HTTP 剪贴板输入 ====================
++
++  def _start_uia2_heartbeat(self):
++    """
++    心跳保活：每 30s 主动 ping UIA2 session
++    UIA2 server 在 60s 无操作后会自动回收 session。
++    EasyOCR 初始化需要 ~65s，就会鑭射到心跳窗口内，这个线程决将该问题解决。
++    """
++    # 如果已有心跳线程在跑，先安全停止旧的
++    if self._uia2_heartbeat_thread and self._uia2_heartbeat_thread.is_alive():
++      return
++
++    def _heartbeat():
++      while self._uia2_session_id:
++        try:
++          requests.get(
++            f"{_UIA2_BASE_URL}/session/{self._uia2_session_id}",
++            timeout=2
++          )
++        except Exception:
++          pass
++        # 每 30s 一次，使用 0.5s 小步进待退出信号（session_id 被清空）
++        for _ in range(60):
++          if not self._uia2_session_id:
++            return
++          time.sleep(0.5)
++
++    self._uia2_heartbeat_thread = threading.Thread(
++      target=_heartbeat, daemon=True, name="UIA2-Heartbeat"
++    )
++    self._uia2_heartbeat_thread.start()
++    logger.debug("UIA2 心跳保活线程已启动（每 30s ping）")
++
++  def _kill_uia2_server(self):
++    """完全清理 UIA2 server：杀进程 + 移除端口转发"""
++    if self._uia2_proc:
++      try:
++        self._uia2_proc.terminate()
++        self._uia2_proc.wait(timeout=3)
++      except Exception:
++        try:
++          self._uia2_proc.kill()
++        except Exception:

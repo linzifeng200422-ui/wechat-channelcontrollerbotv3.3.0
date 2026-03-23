@@ -1,0 +1,300 @@
+commit 1b0dbfcb6a2dc26f49a9ae6b5edfd3eab3a91496
+Author: linzifeng200422-ui <linzifeng200422@gmail.com>
+Date:   Mon Mar 23 15:30:53 2026 +0800
+
+    自动同步: 2026-03-23 15:30:53
+
+diff --git a/core/responder.py b/core/responder.py
+new file mode 100644
+index 0000000..79a710a
+--- /dev/null
++++ b/core/responder.py
+@@ -0,0 +1,778 @@
++"""
++responder.py — 基于 ADB + LLM 的微信视频号直播弹幕智能回复
++
++发送流程（多级降级 + 防漏验证）：
++  1. UIA2 节点扫描定位「聊一聊」→ OCR 截屏定位 → 硬配置坐标兜底
++  2. UIA2 剪贴板粘贴中文 → 检查返回值
++  3. UIA2 节点扫描定位「发送」→ OCR 截屏定位 → 硬配置坐标兜底
++  4. 像素差对比验证 → 暴击补偿重试 → 强制 back 破局
++  失败自动重试 1 次
++
++回复生成（三级降级）：
++  1. LLM 智能回复（含销售阶段 + 商品上下文 Prompt）
++  2. 关键词规则匹配引擎
++  3. 12 销售阶段兜底话术池随机抽取
++"""
++import os
++import random
++import time
++import threading
++import re
++from collections import deque
++from datetime import date
++
++import easyocr
++import numpy as np
++from openai import OpenAI
++
++from config.settings import AppConfig
++from core.adb_controller import ADBController
++from utils.logger import setup_logger
++
++logger = setup_logger(__name__)
++
++# 截图比较时取屏幕底部 1/5 区域，键盘弹出/消失会导致该区域大幅变化
++_BOTTOM_RATIO = 0.2
++# 像素变化阈值：底部区域平均像素差 > 此值 → 认为界面发生了变化
++_PIXEL_DIFF_THRESHOLD = 15
++
++# 针对 12 个销售阶段配置不同的弹幕冷却时间（秒）
++# key 与 SalesStage 枚举名对齐，作为「一个真实粉丝」的合理发言间隔，避免过快被判定为水军
++_STAGE_COOLDOWN_MAP = {
++    "HOOK_RETENTION": 8,        # 悬念留人（不怎么说话）
++    "ENGAGEMENT_TAGGING": 8,    # 互动打标签
++    "PAIN_POINT": 8,            # 痛点挖掘
++    "SOLUTION_ITCH": 6,         # 提供方案
++    "CORE_ENDORSEMENT": 6,      # 核心卖点
++    "VISUAL_PROOF": 6,          # 场景验货
++    "PRICE_ANCHOR": 5,          # 竞品对比
++    "PRICE_REVEAL": 5,          # 破底价
++    "BONUS_STACKING": 5,        # 赠品叠加
++    "URGENCY_SCARCITY": 4,      # 限时限量（开始活跃）
++    "CALL_TO_ACTION": 4,        # 逼单倒数（最活跃）
++    "RISK_REVERSAL": 5,         # 售后兜底
++}
++
++# 策略2：各阶段沉默概率（0~1），模拟真人偶尔走神不说话
++# 注意：概率不能太高，否则结合 ASR 间歇（阶段频繁重置到 HOOK）会导致完全不发言
++_STAGE_SKIP_PROB = {
++    "HOOK_RETENTION": 0.15,     # 15% 偶尔走神
++    "ENGAGEMENT_TAGGING": 0.1,
++    "PAIN_POINT": 0.1,
++    "SOLUTION_ITCH": 0.1,
++    "CORE_ENDORSEMENT": 0.1,
++    "VISUAL_PROOF": 0.1,
++    "PRICE_ANCHOR": 0.1,
++    "PRICE_REVEAL": 0.05,
++    "BONUS_STACKING": 0.05,
++    "URGENCY_SCARCITY": 0.05,   # 高潮期几乎不跳过
++    "CALL_TO_ACTION": 0.05,
++    "RISK_REVERSAL": 0.1,
++}
++
++# 12 个销售阶段的兜底话术池（在无网络/无大模型时随机抽取，每阶段20条起）
++# key 与 SalesStage 枚举名对齐
++_STAGE_FALLBACK_POOL = {
++    "HOOK_RETENTION": [
++        "哇今天讲什么好东西", "刚好刷到，看看", "这是啥品种呀", "这个看起来有点意思", "这颜值绝了",
++        "先观望一下", "刚进来，主播再说遍", "这东西实用吗", "感觉好高级的样子", "有点心动了",
++        "看着质感不错", "想看实物细节", "主播再展示一下呗", "这个是什么材质的啊", "好特别的设计"
++    ],
++    "ENGAGEMENT_TAGGING": [
++        "1", "扣1了", "想要想要", "点赞啦", "已分享",
++        "想要这个！", "关注主播啦", "怎么买呀", "求个福袋", "看看我看看我",
++        "想要", "来了来了", "1111", "点赞点赞", "互动一波"
++    ],
++    "PAIN_POINT": [
++        "太真实了，我之前买的就坏了", "确实有这个烦恼", "之前踩过坑，心累", "对对对，深有体会", "说中我痛点了",
++        "以前买的都不好用", "扎心了", "遇到过同样的问题", "确实不好挑", "这问题怎么破"
++    ],
++    "SOLUTION_ITCH": [
++        "这个设计绝绝子", "竟然还能这么用", "感觉能解决大问题", "这个功能好实用", "好神奇啊",
++        "长在我的审美上了", "这个可以有", "看着很省事", "懒人福音呀", "能近点看看吗"
++    ],
++    "CORE_ENDORSEMENT": [
++        "用料好扎实", "细节做得很到位", "这质感没得说", "不愧是大牌平替", "看着质量真不错",
++        "近看真的很精细", "这做工绝了", "我看得很清楚，挺好", "品质看着在线", "买过别家的没这个好"
++    ],
++    "VISUAL_PROOF": [
++        "这也太好看了吧", "送人倍有面子", "实物原来这么美", "看着就好诱人", "日常用太合适了",
++        "放办公室刚刚好", "这效果也太明显了", "这也太搭了吧", "好想马上拥有", "我感觉我能天天用"
++    ],
++    "PRICE_ANCHOR": [
++        "平时肯定不止这个价", "实体店看好贵", "这做工卖这个价算良心了", "省吃俭用也想买", "赚到了感觉",
++        "比我想象的便宜", "性价比确实高", "这牌子平时不怎么打折", "看着像几百块的", "这波不亏"
++    ],
++    "PRICE_REVEAL": [
++        "这价？真的假的", "太划算了吧", "这价格有点心动", "这波羊毛我要薅", "绝了这价",
++        "不敢相信", "我要买我要买", "这价格爱了爱了", "太香了吧", "这个价可以试错"
++    ],
++    "BONUS_STACKING": [
++        "还送这么多呀", "赠品看着好实在", "一套下来挺值的", "大方啊主播", "赠品我都想要",
++        "这也太丰盛了吧", "买一送N吗", "赠送的这些正好用得上", "感觉捡到宝了", "加量不加价"
++    ],
++    "URGENCY_SCARCITY": [
++        "怎么库存这么少", "啊？就剩这点了？", "我要去拍了", "纠结了一下差点没抢到", "还有吗还有吗",
++        "刷新就没库存了...", "吓得我赶紧下单", "这掉得也太快了吧", "还能加点库存吗", "太难抢了吧"
++    ],
++    "CALL_TO_ACTION": [
++        "买来试试看", "忍不住下了单", "已拍，期待收货", "买了买了", "直接拿下",
++        "给自己买个礼物", "先拍为敬", "已经买好啦", "下单成功", "给自己安排上了"
++    ],
++    "RISK_REVERSAL": [
++        "能退换那就放心了", "有运费险可以盲入", "售后有保障就行", "这服务可以的", "打消了我的顾虑",
++        "这下可以闭眼入了", "试错成本为0", "那我也来试试", "感觉挺靠谱", "买来试试先"
++    ],
++}
++
++
++def _screen_changed(img_before, img_after, region_ratio=_BOTTOM_RATIO) -> bool:
++  """
++  比较两张截图的底部区域，判断界面是否发生了明显变化
++
++  键盘弹出/消失、输入框出现/消失都会导致底部大面积像素变化
++  """
++  if img_before is None or img_after is None:
++    return False
++  try:
++    arr1 = np.array(img_before)
++    arr2 = np.array(img_after)
++    # 取底部区域
++    h = arr1.shape[0]
++    y_start = int(h * (1 - region_ratio))
++    crop1 = arr1[y_start:, :, :3].astype(float)
++    crop2 = arr2[y_start:, :, :3].astype(float)
++    # 尺寸不一致时跳过比较
++    if crop1.shape != crop2.shape:
++      return False
++    diff = np.mean(np.abs(crop1 - crop2))
++    logger.debug("底部区域像素差: %.1f (阈值 %d)", diff, _PIXEL_DIFF_THRESHOLD)
++    return diff > _PIXEL_DIFF_THRESHOLD
++  except Exception as e:
++    logger.debug("截图比较异常: %s", e)
++    return False
++
++
++class Responder:
++  """基于 ADB + LLM 的直播间智能弹幕回复"""
++
++  # 防封：每日最大发送条数（超限后自动停发，防止被标记为水军）
++  DAILY_SEND_LIMIT = 200
++  # 防封：连续发送多少条后触发冷却翻倍
++  CONSECUTIVE_THRESHOLD = 5
++
++  def __init__(self, app_config: AppConfig = None, adb=None, ocr_reader=None):
++    if app_config is None:
++        app_config = AppConfig.from_env()
++    self.config = app_config
++    self.persona = self.config.BOT_PERSONA
++    self._last_reply_time = 0.0
++    self.adb = adb
++    
++    # 策略开关：前端 UI 会注入配置到此字典，默认全部开启
++    self._strategy_switches = {
++        "cmd_echo": True,
++        "jitter_delay": True,
++        "silence_skip": True,
++        "dedup_memory": True,
++        "emotion_follow": True,
++        "typo_humanize": True,
++        "screen_aware": True,
++    }
++    
++    # 策略3：发送历史环形缓冲区，防止发送极度类似的话术
++    self._sent_history = deque(maxlen=10)
++
++    # 并发发送锁（防止多个线程同时调用 do_send 导致 ADB 抢占、像素差验证错乱）
++    self._send_lock = threading.Lock()
++
++    # OCR reader（优先使用外部传入的共享实例）
++    self._ocr = ocr_reader
++
++    # 坐标缓存：记住上次 OCR 成功定位到的按钮坐标，下次直接复用谱过 OCR
++    # 格式: {"key": {"pos": (x, y), "ts": time.time()}}
++    # 缓存 TTL: 5分钟，超过后强制重新 OCR（防止直播间切换场景后坐标漂移）
++    self._cached_pos: dict[str, dict] = {}
++    # UIA2 盲区标记：微信直播间的 UI 树是空的，首次确认后直接跳过 UIA2 省 3-5s
++    self._uia2_blind = False
++
++    # LLM 客户端对象与当前缓存的 Key
++    self._client = None
++    self._cached_api_key = None
++
++    # ===== 防封：每日消息计数 =====
++    self._daily_count = 0
++    self._daily_date = date.today()
++
++    # ===== 防封：连续发送计数 + 冷却递增 =====
++    # 连续发 N 条后冷却翻倍，空闲 15 分钟后重置
++    self._consecutive_sends = 0
++    self._last_consecutive_reset = time.time()
++
++    # [关键优化] 提前在后台线程预热 EasyOCR（避免懒加载时 ~65s 阻塞导致 UIA2 session 超时失效）
++    # 外部传入了 ocr_reader 则直接复用，不重复加载
++    if self._ocr is None:
++      import threading as _threading
++      def _warmup():
++        logger.info("后台预热 EasyOCR 模型（避免首次发送时阻塞）...")
++        self._ocr = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
++        logger.info("EasyOCR 预热完成，首次发送将零延迟加载")
++      _threading.Thread(target=_warmup, daemon=True, name="EasyOCR-Warmup").start()
++
++
++  def _get_llm_client(self):
++    """延迟并动态实例化 OpenAI 客户端，当 API Key 改变时自动重建"""
++    current_key = self.config.LLM_API_KEY
++    if not current_key or current_key == "your_api_key_here":
++      return None
++
++    if self._client is None or self._cached_api_key != current_key:
++      logger.info("动态初始化或重建 LLM 客户端: [%s]", self.config.LLM_MODEL)
++      self._client = OpenAI(api_key=current_key, base_url=self.config.LLM_API_BASE)
++      self._cached_api_key = current_key
++
++    return self._client
++
++  def generate_reply(self, username: str, message: str, sales_stage: str = "默认阶段", product_info: str = "当前主推品") -> str:
++    """
++    结合 LLM 人设生成智能回复
++    注：username 参数为兼容遗留接口保留，在新版真实消费者 prompt 中不再送入 LLM，仅用于日志
++    """
++    logger.info("收到 [%s]: %s (阶段: %s)", username, message, sales_stage)
++
++    # 策略7：指令跟随直通（正则拦截），取决于UI开关
++    if self._strategy_switches.get('cmd_echo', True):
++        cmd_match = re.search(r'[扣打加回回复留言][一二三四五六七八九十\d]', message)
++        if cmd_match:
++            digit = cmd_match.group()[-1]
++            digit = digit.translate(str.maketrans('一二三四五六七八九十', '1234567890'))
++            logger.info("⚡ 命中指令直通，直接回复: %s", digit)
++            return digit
++
++    # 1. LLM 智能回复
++    client = self._get_llm_client()
++    if client:
++      try:
++        # 构建真实消费者视角的 System Prompt（融入6大消费者弹幕行为类型）
++        # 策略4/5b 动态影响 Prompt
++        emotion_rule = (f"4. 情绪跟随：感知主播话语中的情绪（激动/平缓/搞笑），你的回复必须同步相应的情绪浓度。\n" 
++                        if self._strategy_switches.get('emotion_follow', True) else "")
++        screen_rule = (f"5. 屏幕感知限制：你是隔着手机屏幕看直播的，闻不到气味、摸不到质感、尝不到味道。\n"
++                       f"   所以不能说'好香啊''好滑''好甜'这种需要亲身体验的话。\n"
++                       f"   要用间接表达：'看着就好香的样子''感觉应该很甜吧''香不香呀想种一盆'。\n"
++                       if self._strategy_switches.get('screen_aware', True) else "")
++
++        context_prompt = (
++            f"{self.persona}\n\n"
++            f"【直播间当前状态】\n"
++            f"- 销售阶段: {sales_stage}\n"
++            f"- 商品信息: {product_info}\n"
++            f"【核心要求】\n"
++            f"1. 跟随指令：主播说'扣1''打1''想要的扣XX'时，直接回'1'或对应内容，不要多说。\n"
++            f"2. 贴合商品：从主播话里判断卖什么（水果/花卉/护肤品/服装等），回复要具体。\n"
++            f"   例：卖水果→'看着好甜的样子'；卖花→'好漂亮想养一盆'；卖衣服→'这颜色我喜欢'。\n"
++            f"3. 禁止场控话术：禁止说'冲''抢''手慢无''左下角''上车''拍了拍了'等煽动性用语。\n"
++            f"{emotion_rule}"
++            f"{screen_rule}"
++            f"6. 自然多样：随机使用以下消费者行为之一：\n"
++            f"   - 好奇提问（'这个能放多久呀''适合油皮吗'）\n"
++            f"   - 真实感受（'看着好诱人啊''这颜色也太美了'）\n"
++            f"   - 犹豫纠结（'想买又怕踩雷''买大的还是小的好'）\n"
++            f"   - 体验分享（'我之前买过类似的挺好用''上次买的还没吃完呢'）\n"
++            f"   - 关心细节（'能保存多久''会不会掉色''包不包邮'）\n"
++            f"   - 简短赞叹（'哇好香啊''这也太好看了吧'）\n"
++        )
++
++        response = client.chat.completions.create(
++          model=self.config.LLM_MODEL,
++          messages=[
