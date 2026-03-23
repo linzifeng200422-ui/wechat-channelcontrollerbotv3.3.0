@@ -767,6 +767,18 @@
         }
     });
 
+    // 直播间切换/退出 → 醒目横幅通知
+    socket.on('room_changed', (data) => {
+        disconnectBanner.textContent = data.msg;
+        disconnectBanner.style.background = 'linear-gradient(135deg, #ff3b30, #ff6b5a)';
+        disconnectBanner.classList.add('show');
+        appendLog(data.time, 'error', data.msg);
+        // 10 秒后自动消失
+        setTimeout(() => {
+            disconnectBanner.classList.remove('show');
+        }, 10000);
+    });
+
     // 心跳超时检测：每 5 秒检查，超 15 秒无心跳则提示后端可能崩溃
     setInterval(() => {
         if (Date.now() - lastHeartbeat > 15000 && isRunning) {

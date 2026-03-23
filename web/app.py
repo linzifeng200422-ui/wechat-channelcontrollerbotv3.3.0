@@ -636,11 +636,16 @@ def _api_start_internal(data):
                 _reason = '换了直播间' if _top_changed else '未检测到直播间特征'
                 logging.getLogger('__main__').warning("⚠️ %s（连续第 %d 次）", _reason, run_bot._exit_miss_count)
               if run_bot._exit_miss_count >= 2:
-                logging.getLogger('__main__').error("🚪 检测到已退出直播间，自动停止机器人！")
+                _stop_reason = '换了直播间' if _top_changed else '未检测到直播间特征'
+                logging.getLogger('__main__').error("🚪 检测到已退出直播间（%s），自动停止机器人！", _stop_reason)
+                socketio.emit('room_changed', {
+                  'time': time.strftime('%H:%M:%S'),
+                  'msg': f'🚪 检测到{_stop_reason}，机器人已自动停止'
+                })
                 socketio.emit('log', {
                   'time': time.strftime('%H:%M:%S'),
                   'type': 'error',
-                  'msg': '🚪 检测到已退出直播间，机器人已自动停止'
+                  'msg': f'🚪 检测到{_stop_reason}，机器人已自动停止'
                 })
                 _bot_running = False
                 break
@@ -657,9 +662,12 @@ def _api_start_internal(data):
         'msg': f'机器人异常崩溃: {e}'
       })
     finally:
-      _bot_running = False
-      _bot_start_time = 0
-      socketio.emit('status', {'running': False})
+      # 完整清理所有资源（音频线程、scrcpy 进程等），而不是仅设标志位
+      _api_stop_internal()
+      # 清除函数属性，防止下次启动残留
+      for attr in ('_exit_check_time', '_exit_miss_count'):
+        if hasattr(run_bot, attr):
+          delattr(run_bot, attr)
 
   _bot_thread = threading.Thread(target=run_bot, daemon=True)
   _bot_thread.start()
