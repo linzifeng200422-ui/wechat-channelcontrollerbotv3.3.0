@@ -723,11 +723,8 @@ class Responder:
     if send_pos:
       self.adb.tap(send_pos[0], send_pos[1])
     else:
-      parts = self.config.SEND_BTN_POS.split(",")
-      sx, sy = int(parts[0]), int(parts[1])
-      logger.debug("OCR 未找到「发送」，降级到坐标 (%d,%d) 并加入缓存", sx, sy)
-      self._cached_pos["发送"] = (sx, sy)
-      self.adb.tap(sx, sy)
+      logger.error("🛑 致命拦截：输入内容后，未能通过 OCR 找到「发送/发表」按钮。")
+      return False
 
     # 步骤 6: 极速真实验证发送是否成功
     # 彻底取消原有的硬等待（连贯截图），防止万人大直播间里弹幕一秒就没
