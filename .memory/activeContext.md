@@ -1,17 +1,18 @@
-# 当前上下文 (Active Context)
+# 当前状态
+v2.2.2 ADB 发送流 4 项缺口闭环修复已全部完成并通过验证。
 
-## 当前状态
-- 已回复用户关于 `responder.py` 中 `ReplyGenerator`（现 `Responder`）模块的历次小迭代更新。
-- 已输出 `responder.py` 最新的完整重构与多层降级脚手架结构解析。
+# 上次做了什么
+在 v2.2 基础上完成了 4 个核心改动：
+1. `adb_controller.py`：__init__ 中 IP 前缀判定后追加 getprop 深度指纹探测，复用 _EMULATOR_FINGERPRINTS 表
+2. `responder.py`：新增 CMD_ECHO_BURST_LIMIT=3 指令直通独立限流，连续3次后降级为普通消息
+3. `responder.py`：send_reply 中发送成功后 85% 概率调用 _try_click_suggestion() 点击官方推荐气泡
+4. `responder.py`：新增 _cleanup_emulator_residue() 方法，在模拟器发送失败/重试时 tap 屏幕上半区安全收起残留输入框
 
-## 上次做了什么
-- 阅读了 `core/responder.py` 最新代码和 `git log` 定位具体重构内容。
-- 分析出真机/模拟器双轨逻辑拆分、OCR 发送验证、后台预热和并发锁等核心演进点。
+# 下一步具体操作
+由用户在实际直播间中测试验证：设备判定、指令限流、气泡点击、模拟器残留清理
 
-## 下一步具体操作
-- 等待用户提出关于 `responder.py` 的下一步改进需求，或进行真机/模拟器效果实测反馈。
-
-## 关键报错和技术决策备忘
-- 发现旧版识别准确度差主要是未引入屏幕高分辨率下采样降级处理导致的（已更新宽>800px 自动 resize 720px）。
-- 坚持保持 `_send_emulator` 物理机盲退防触发原则（零 BACK），`_send_physical` 三重 BACK 收键盘。
-- OCR 结合并发控制 `_send_lock` 并使用双重验证（Double-check Locking 原理）防止时间差导致重发。
+# 关键技术决策
+- 深度指纹只在 IP 初判为真机时才执行（模拟器已确认则跳过），避免不必要的 ADB 调用
+- 气泡点击概率 85%（用户指定），点击前随机等待 2~5 秒模拟真人
+- 模拟器残留清理使用 tap(w//2, h*0.3) 而非 BACK，安全区域远离底部按钮
+- 指令限流冷却周期 15 秒，超时后自动重置计数
