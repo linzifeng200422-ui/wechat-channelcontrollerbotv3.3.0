@@ -3,7 +3,6 @@ import time
 from core.adb_controller import ADBController
 from core.responder import Responder
 from config.settings import AppConfig
-import easyocr
 
 def test_samsung_send():
     print("=== 开始真机发送测试 ===")
@@ -13,11 +12,8 @@ def test_samsung_send():
     config = AppConfig.from_env()
     adb = ADBController()
     
-    print("2. 预热 OCR...")
-    ocr_reader = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
-    
-    print("3. 初始化 Responder...")
-    responder = Responder(app_config=config, adb=adb, ocr_reader=ocr_reader)
+    print("2. 初始化 Responder（OCR 自动从全局服务加载）...")
+    responder = Responder(app_config=config, adb=adb)
     
     test_msg = "想买"
     print(f"4. 尝试发送: {test_msg}")

@@ -1,6 +1,5 @@
 import sys
 import os
-import easyocr
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config.settings import AppConfig
@@ -17,10 +16,8 @@ def main():
         print(f"ADB 获取失败: {e}")
         return
         
-    print("正在加载 OCR 模型 (这可能需要几秒钟)...")
-    reader = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
-    
-    listener = DanmuListener(adb=adb, ocr_reader=reader)
+    print("正在通过全局 OCR 服务加载模型 (首次可能需要几秒钟)...")
+    listener = DanmuListener(app_config=app_config, adb=adb)
     
     print("\n正在截屏视频号并进行 OCR 弹幕识别...")
     

@@ -23,11 +23,9 @@ except Exception as e:
     print(f"❌ 初始化 ADB 异常: {e}")
     exit(1)
 
-# 初始化 Responder
-import easyocr
-print("正在加载 EasyOCR 用于屏幕找图，请稍候...")
-ocr = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
-resp = Responder(app_config=cfg, adb=adb, ocr_reader=ocr)
+# 初始化 Responder（OCR 走全局服务）
+print("正在预热全局 OCR 服务...")
+resp = Responder(app_config=cfg, adb=adb)
 
 print("\n\n" + ">"*40)
 print("实操 1：【全关模式】 (大模型标准回复，不被任何拟人逻辑干预)")
