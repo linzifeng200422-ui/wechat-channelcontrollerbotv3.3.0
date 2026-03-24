@@ -313,11 +313,19 @@ class DanmuListener:
 
 
 if __name__ == '__main__':
+  from core.adb_controller import ADBController
+
+  cfg = AppConfig.from_env()
+  adb = ADBController(config=cfg)
+  logger.info("独立测试模式 — ADB 设备: %s", adb.device)
+
   def test_cb(u, m):
     logger.info("Test >> [%s]: %s", u, m)
 
-  lst = DanmuListener()
+  lst = DanmuListener(app_config=cfg, adb=adb)
   try:
     lst.start_listening(test_cb)
   except KeyboardInterrupt:
     lst.stop_listening()
+  except RuntimeError as e:
+    logger.error("启动失败: %s", e)
