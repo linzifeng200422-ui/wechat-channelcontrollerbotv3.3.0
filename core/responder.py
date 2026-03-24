@@ -485,8 +485,8 @@ class Responder:
         if keyword in text.strip():
           xs = [p[0] for p in bbox]
           ys = [p[1] for p in bbox]
-          cx = int((min(xs) + max(xs)) / 2)
-          cy = int((min(ys) + max(ys)) / 2) + crop_y
+          cx = int((min(xs) + max(xs)) / 2 * scale_factor)
+          cy = int((min(ys) + max(ys)) / 2 * scale_factor) + crop_y
           logger.debug("OCR 定位 '%s' → (%d, %d) [裁剪区域]", keyword, cx, cy)
           # 缓存成功坐标，带时间戳实现 TTL 期限
           self._cached_pos[keyword] = {"pos": (cx, cy), "ts": time.time()}
