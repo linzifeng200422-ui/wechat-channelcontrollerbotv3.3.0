@@ -15,6 +15,7 @@ from core.responder import Responder
 from core.audio_listener import AudioListener
 from core.sales_strategy import SalesStrategy, run_strategy_mock
 from core.ocr_service import OCRService
+from core.vibe_tracker import VibeTracker
 
 logger = setup_logger(__name__)
 
@@ -70,7 +71,7 @@ def adb_sender_thread(reply_task_queue, responder):
 
 
 def main():
-    logger.info("启动视频号直播间场控机器人 v2.0 (全链路高可用守护版)...")
+    logger.info("启动视频号直播间场控机器人 v2.2.4 (情绪感知版)...")
 
     # 0. 初始化全局配置并在内存中传递 (Dependency Injection)
     app_config = AppConfig.from_env()
@@ -87,7 +88,11 @@ def main():
     OCRService.get_instance().get_reader()
     logger.info("全局 EasyOCR 预热完成")
 
+    # 创建情绪状态机并注入 Responder
+    vibe_tracker = VibeTracker()
     responder = Responder(app_config=app_config, adb=adb)
+    responder.vibe_tracker = vibe_tracker
+    logger.info("✅ VibeTracker 情绪状态机已注入 Responder")
     danmu_listener = DanmuListener(app_config=app_config, adb=adb)
     audio_listener = AudioListener(device_serial=adb.device, asr_engine=app_config.ASR_ENGINE, app_config=app_config)
     sales_strategy = SalesStrategy(silence_timeout=60)

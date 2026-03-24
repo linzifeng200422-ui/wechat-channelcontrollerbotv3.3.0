@@ -31,6 +31,7 @@ from core.responder import Responder, _STAGE_COOLDOWN_MAP
 from core.audio_listener import AudioListener
 from core.sales_strategy import SalesStrategy
 from core.ocr_service import OCRService
+from core.vibe_tracker import VibeTracker
 
 if getattr(sys, 'frozen', False):
     # PyInstaller EXE 环境
@@ -54,6 +55,7 @@ _responder = None
 _audio_listener = None
 _scrcpy_proc = None  # scrcpy 音频转发进程（真机场景）
 _sales_strategy = None
+_vibe_tracker = None  # 情绪状态机实例
 
 # 断线自动重连全局状态（仅真机有效）
 _waiting_for_reconnect = False
@@ -144,7 +146,8 @@ def _heartbeat_loop():
         'adb_alive': adb_alive,
         'uptime': uptime,
         'time': time.strftime('%H:%M:%S'),
-        'strategies': _strategy_switches.copy()
+        'strategies': _strategy_switches.copy(),
+        'emotion': _vibe_tracker.get_info() if _vibe_tracker else None,
       })
 
       # 物理真机：ADB 掉线时发送专门事件并自动保护
@@ -386,6 +389,12 @@ def _api_start_internal(data):
   # 将策略开关注入到 responder 实例
   _responder._strategy_switches = _strategy_switches
 
+  # ====== 情绪状态机 ======
+  global _vibe_tracker
+  _vibe_tracker = VibeTracker()
+  _responder.vibe_tracker = _vibe_tracker
+  logging.getLogger('__main__').info("✅ VibeTracker 情绪状态机已注入 Responder")
+
   _sales_strategy = SalesStrategy(app_config=_app_config, silence_timeout=20)
 
   last_reply_time = [0.0]
@@ -491,6 +500,15 @@ def _api_start_internal(data):
       _recent_sentences.append(text.strip())
       last_audio_time[0] = time.time()
       voice_alert_triggered[0] = False  # 收到声音，解警
+
+    # 提取情绪标签并推送前端
+    current_emotion = getattr(text, 'emotion', 'NEUTRAL')
+    if current_emotion != 'NEUTRAL':
+      socketio.emit('emotion', {
+        'time': time.strftime('%H:%M:%S'),
+        'emotion': current_emotion,
+        'vibe': _vibe_tracker.get_vibe() if _vibe_tracker else 'NEUTRAL',
+      })
 
     # 更新销售阶段
     _sales_strategy.update_from_asr(text)

@@ -218,6 +218,9 @@ class Responder:
     self._consecutive_sends = 0
     self._last_consecutive_reset = time.time()
 
+    # ====== 情绪感知（VibeTracker 外部注入） ======
+    self.vibe_tracker = None  # 由 main.py / web/app.py 注入 VibeTracker 实例
+
   def _get_llm_client(self):
     """延迟并动态实例化 OpenAI 客户端，当 API Key 改变时自动重建"""
     current_key = self.config.LLM_API_KEY
@@ -283,10 +286,29 @@ class Responder:
     client = self._get_llm_client()
     if client:
       try:
+        # ====== 情绪感知：从 EmotionText 提取情绪并更新 VibeTracker ======
+        current_emotion = getattr(message, 'emotion', 'NEUTRAL')
+        vibe_instruction = ""
+        dynamic_temp = 0.85  # 默认温度
+        if self.vibe_tracker:
+          self.vibe_tracker.update(current_emotion)
+          vibe_instruction, dynamic_temp = self.vibe_tracker.get_vibe_prompt(sales_stage)
+          logger.debug("情绪注入: emotion=%s, vibe=%s, temp=%.2f",
+                       current_emotion, self.vibe_tracker.get_vibe(), dynamic_temp)
+
         # 构建真实消费者视角的 System Prompt（融入6大消费者弹幕行为类型）
         # 策略4/5b 动态影响 Prompt
-        emotion_rule = (f"4. 情绪跟随：感知主播话语中的情绪（激动/平缓/搞笑），你的回复必须同步相应的情绪浓度。\n" 
-                        if self._strategy_switches.get('emotion_follow', True) else "")
+        # 情绪规则：如果有 VibeTracker 则注入具体情绪指令，否则保持通用规则
+        if vibe_instruction:
+          emotion_rule = (
+            f"4. 【情绪同频】捕获到此刻主播的语气状态是：【{vibe_instruction}】。\n"
+            f"   你的这句弹幕必须与主播同频：情绪高涨时多用感叹号和语气词，平缓时正常交流。\n"
+          )
+        elif self._strategy_switches.get('emotion_follow', True):
+          emotion_rule = (f"4. 情绪跟随：感知主播话语中的情绪（激动/平缓/搞笑），你的回复必须同步相应的情绪浓度。\n")
+        else:
+          emotion_rule = ""
+
         screen_rule = (f"5. 屏幕感知限制：你是隔着手机屏幕看直播的，闻不到气味、摸不到质感、尝不到味道。\n"
                        f"   所以不能说'好香啊''好滑''好甜'这种需要亲身体验的话。\n"
                        f"   要用间接表达：'看着就好香的样子''感觉应该很甜吧''香不香呀想种一盆'。\n"
@@ -321,7 +343,7 @@ class Responder:
              "content": f"主播刚才说：{message}\n你作为消费者自然回一句弹幕（15字内，贴合商品，像真人打字）："}
           ],
           max_tokens=30,
-          temperature=0.85
+          temperature=dynamic_temp
         )
         reply = response.choices[0].message.content.strip()
         # 去掉可能的引号包裹

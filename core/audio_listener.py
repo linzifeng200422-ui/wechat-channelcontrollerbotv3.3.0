@@ -1,5 +1,6 @@
 import logging
 import queue
+import re
 import threading
 import time
 import subprocess
@@ -10,6 +11,8 @@ import struct
 from pathlib import Path
 import os
 import numpy as np
+
+from core.emotion_text import EmotionText
 
 
 # DashScope Paraformer 文件识别 API（通过 CF Worker 中转）
@@ -65,6 +68,13 @@ class AudioListener:
         self.scrcpy_proc = None
         self.stream = None
         self.callback = None
+
+        # ====== SenseVoice 情绪副通道 ======
+        self._sensevoice_model = None       # 懒加载 SenseVoice 模型
+        self._emotion_pcm_buffer = []       # 最近的 PCM chunk 缓存（供情绪采样器读取）
+        self._emotion_pcm_lock = threading.Lock()
+        self._current_emotion = "NEUTRAL"   # 当前情绪标签（线程安全读写）
+        self._emotion_thread = None
 
         self.engine = self._determine_engine(force_engine)
 
@@ -208,6 +218,81 @@ class AudioListener:
         except Exception as e:
             logger.error("FunASR 加载失败: %s", e, exc_info=True)
 
+    def _init_sensevoice_model(self):
+        """懒加载 SenseVoice 情绪分析模型（副通道专用，不影响主 ASR）
+
+        SenseVoice 输出格式: <|zh|><|HAPPY|><|Speech|>文字内容
+        我们只需要提取 <|HAPPY/SAD/ANGRY/NEUTRAL|> 标签
+        """
+        if self._sensevoice_model is not None:
+            return True
+        if AutoModel is None:
+            logger.warning("FunASR 库不可用，情绪副通道无法启动")
+            return False
+        logger.info("加载 SenseVoice 情绪分析模型 (副通道)...")
+        try:
+            self._sensevoice_model = AutoModel(
+                model="iic/SenseVoiceSmall",
+                vad_model="fsmn-vad",
+                trust_remote_code=True,
+                log_level="ERROR",
+                disable_update=True,
+            )
+            logger.info("✅ SenseVoice 情绪模型加载完成")
+            return True
+        except Exception as e:
+            logger.warning("SenseVoice 加载失败 (情绪功能降级为 NEUTRAL): %s", e)
+            return False
+
+    def _emotion_sampler_thread(self):
+        """情绪副通道采样线程
+
+        每 3 秒从 PCM 缓冲区复制一份最近音频，喂给 SenseVoice 推断情绪。
+        只取情绪标签，不用它的文字（文字精度不如 Paraformer/DashScope）。
+        """
+        logger.info("情绪采样副通道线程已启动 (每3秒采样)")
+        # 情绪标签正则：匹配 <|HAPPY|>, <|SAD|>, <|ANGRY|>, <|NEUTRAL|>
+        _emo_pattern = re.compile(r'<\|(HAPPY|SAD|ANGRY|NEUTRAL)\|>')
+
+        while self.is_running:
+            time.sleep(3)
+
+            # 从缓冲区复制最近的 PCM 数据
+            with self._emotion_pcm_lock:
+                if not self._emotion_pcm_buffer:
+                    continue
+                pcm_chunks = list(self._emotion_pcm_buffer)
+                self._emotion_pcm_buffer.clear()
+
+            audio_block = np.concatenate(pcm_chunks)
+
+            # 静音跳过
+            rms = float(np.sqrt(np.mean(audio_block ** 2)))
+            if rms < 0.005:
+                continue
+
+            if self._sensevoice_model is None:
+                continue
+
+            try:
+                res = self._sensevoice_model.generate(
+                    input=audio_block,
+                    batch_size_s=60,
+                    disable_pbar=True,
+                )
+                if res and len(res) > 0:
+                    raw_text = res[0].get("text", "")
+                    match = _emo_pattern.search(raw_text)
+                    if match:
+                        new_emotion = match.group(1)
+                        if new_emotion != self._current_emotion:
+                            logger.info("🎭 情绪变化: %s → %s", self._current_emotion, new_emotion)
+                        self._current_emotion = new_emotion
+            except Exception as e:
+                logger.debug("SenseVoice 情绪推断异常 (不影响主流程): %s", str(e)[:80])
+
+        logger.info("情绪采样副通道线程已退出。")
+
     # ==========================================
     # 核心推断消费者 (共享)
     # ==========================================
@@ -253,7 +338,7 @@ class AudioListener:
                         if text:
                             logger.info("[FunASR识别]: %s", text)
                             if self.callback:
-                                self.callback(text)
+                                self.callback(EmotionText(text, self._current_emotion))
                 except Exception as e:
                     logger.error("FunASR 推断出错: %s", e, exc_info=True)
 
@@ -327,9 +412,11 @@ class AudioListener:
                     text = sentence.get("text", "").strip()
                     is_end = RecognitionResult.is_sentence_end(sentence)
                     if text and is_end:
-                        logger.info("[Cloud ASR]: %s", text)
+                        logger.info("[Cloud ASR]: %s (情绪=%s)", text, asr_callback_ref._current_emotion)
                         if asr_callback_ref.callback:
-                            asr_callback_ref.callback(text)
+                            asr_callback_ref.callback(
+                                EmotionText(text, asr_callback_ref._current_emotion)
+                            )
 
             def on_error(self, result):
                 # code=44 (NO_VALID_AUDIO_ERROR) 是静音时的正常行为，不计入错误
@@ -422,6 +509,13 @@ class AudioListener:
                     continue
 
             silence_count = 0
+
+            # 同时喂给情绪副通道缓冲区
+            with self._emotion_pcm_lock:
+                self._emotion_pcm_buffer.append(chunk.copy())
+                # 限制缓冲区大小：最多保留 5 秒音频 (约 50 个 0.1s chunk)
+                if len(self._emotion_pcm_buffer) > 50:
+                    self._emotion_pcm_buffer = self._emotion_pcm_buffer[-50:]
 
             # float32 [-1,1] → int16 字节流，立刻推送
             try:
@@ -784,6 +878,16 @@ class AudioListener:
                 target=self._process_audio_thread_local, daemon=True, name="FunASR-Inference"
             )
         self.process_thread.start()
+
+        # ====== 启动 SenseVoice 情绪副通道 ======
+        # 独立线程懒加载 + 采样，加载失败不影响主 ASR 流程
+        if self._init_sensevoice_model():
+            self._emotion_thread = threading.Thread(
+                target=self._emotion_sampler_thread, daemon=True, name="Emotion-Sampler"
+            )
+            self._emotion_thread.start()
+        else:
+            logger.info("情绪副通道未启用，弹幕将以 NEUTRAL 情绪输出")
 
         if self.engine == "scrcpy":
             self._start_scrcpy_capture()
