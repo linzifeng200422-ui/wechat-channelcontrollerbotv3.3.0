@@ -6,7 +6,6 @@ import time
 import queue
 import threading
 import gc
-import easyocr
 
 from utils.logger import setup_logger
 from config.settings import AppConfig
@@ -15,6 +14,7 @@ from core.listener import DanmuListener
 from core.responder import Responder
 from core.audio_listener import AudioListener
 from core.sales_strategy import SalesStrategy, run_strategy_mock
+from core.ocr_service import OCRService
 
 logger = setup_logger(__name__)
 
@@ -82,12 +82,13 @@ def main():
         logger.error("ADB 初始化失败，可能模拟器未开启: %s", e)
         sys.exit(1)
 
-    logger.info("初始化 EasyOCR 模型...")
-    ocr_reader = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
-    logger.info("EasyOCR 初始化完成")
+    # 预热全局 OCR 服务（所有模块共享同一个 reader）
+    logger.info("预热全局 EasyOCR 模型...")
+    OCRService.get_instance().get_reader()
+    logger.info("全局 EasyOCR 预热完成")
 
-    responder = Responder(app_config=app_config, adb=adb, ocr_reader=ocr_reader)
-    danmu_listener = DanmuListener(app_config=app_config, adb=adb, ocr_reader=ocr_reader)
+    responder = Responder(app_config=app_config, adb=adb)
+    danmu_listener = DanmuListener(app_config=app_config, adb=adb)
     audio_listener = AudioListener(device_serial=adb.device, asr_engine=app_config.ASR_ENGINE, app_config=app_config)
     sales_strategy = SalesStrategy(silence_timeout=60)
 
