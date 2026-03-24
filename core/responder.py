@@ -464,19 +464,11 @@ class Responder:
       crop_y = int(h * 0.5)
       cropped = arr[crop_y:, :, :]
 
-      # 高分辨率缩放：超过 800px 宽时缩到 720px，EasyOCR 对小字识别率大幅提升
-      # 坐标会在后面按 scale_factor 换算回原始分辨率
+      # 高分辨率缩放逻辑已被移除：
+      # 因为实测发现 1440px 强制降级到 720px 会导致「聊一聊」等按钮文字变得过于模糊
+      # 从而被错认为两个「聊」字，反而干扰定位识别。
+      # 因此在此方法中保持原生分辨率进行识别。
       scale_factor = 1.0
-      if w > 800:
-        from PIL import Image as _PILImage
-        target_w = 720
-        scale_factor = w / target_w
-        crop_h = cropped.shape[0]
-        target_h = int(crop_h / scale_factor)
-        cropped_pil = _PILImage.fromarray(cropped)
-        cropped_pil = cropped_pil.resize((target_w, target_h), _PILImage.LANCZOS)
-        cropped = np.array(cropped_pil)
-        logger.debug("高分辨率缩放: %dx%d → %dx%d (scale=%.2f)", w, crop_h, target_w, target_h, scale_factor)
 
       results = reader.readtext(cropped)
       for (bbox, text, conf) in results:
