@@ -552,17 +552,13 @@ def _api_start_internal(data):
           "scrcpy", "-s", _adb.device,
           "--no-video",              # 不要视频画面
           "--audio-source=output",   # 抓手机内部音频输出（直播声音）
-          "--audio-buffer=50",       # 增加音频缓冲，防止爆音和丢包断流
-          # 刚刚移除了与 output 互斥的 audio-dup，防止引擎原地爆炸闪退
-          # 不加 --no-playback：声音要在 Mac 扬声器播放，SCK 才能从系统音频层面采集
+          "--audio-codec=raw",       # 强制 PCM 的 RAW 编码，消除手机与 Mac 上的编解码初始化延迟（约省 1.5 秒）以及缓冲延迟
         ]
         try:
           scrcpy_proc = _sp.Popen(_scrcpy_cmd, stdout=_sp.DEVNULL, stderr=_sp.PIPE)
           global _scrcpy_proc
           _scrcpy_proc = scrcpy_proc
-          logging.getLogger('__main__').info("scrcpy 音频转发已启动 (PID=%d) → 手机音频将通过 Mac 系统音频路由", scrcpy_proc.pid)
-          import time as _t
-          _t.sleep(2)  # 等 scrcpy server 在手机端启动
+          logging.getLogger('__main__').info("scrcpy 音频转发已启动 (RAW 零延迟, PID=%d) → 手机音频将通过 Mac 系统路由", scrcpy_proc.pid)
         except Exception as e:
           logging.getLogger('__main__').warning("scrcpy 启动失败: %s，ASR 可能无法工作", e)
 

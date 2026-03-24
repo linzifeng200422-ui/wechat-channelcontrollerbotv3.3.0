@@ -15,7 +15,6 @@ import numpy as np
 try:
     from core.emotion_text import EmotionText
 except ImportError:
-    # 兼容单文件直接运行（python core/audio_listener.py）
     EmotionText = None
 
 
@@ -74,10 +73,10 @@ class AudioListener:
         self.callback = None
 
         # ====== SenseVoice 情绪副通道 ======
-        self._sensevoice_model = None       # 懒加载 SenseVoice 模型
-        self._emotion_pcm_buffer = []       # 最近的 PCM chunk 缓存（供情绪采样器读取）
+        self._sensevoice_model = None
+        self._emotion_pcm_buffer = []
         self._emotion_pcm_lock = threading.Lock()
-        self._current_emotion = "NEUTRAL"   # 当前情绪标签（线程安全读写）
+        self._current_emotion = "NEUTRAL"
         self._emotion_thread = None
 
         self.engine = self._determine_engine(force_engine)
@@ -223,11 +222,7 @@ class AudioListener:
             logger.error("FunASR 加载失败: %s", e, exc_info=True)
 
     def _init_sensevoice_model(self):
-        """懒加载 SenseVoice 情绪分析模型（副通道专用，不影响主 ASR）
-
-        SenseVoice 输出格式: <|zh|><|HAPPY|><|Speech|>文字内容
-        我们只需要提取 <|HAPPY/SAD/ANGRY/NEUTRAL|> 标签
-        """
+        """懒加载 SenseVoice 情绪分析模型"""
         if self._sensevoice_model is not None:
             return True
         if AutoModel is None:
@@ -245,53 +240,32 @@ class AudioListener:
             logger.info("✅ SenseVoice 情绪模型加载完成")
             return True
         except Exception as e:
-            logger.warning("SenseVoice 加载失败 (情绪功能降级为 NEUTRAL): %s", e)
+            logger.warning("SenseVoice 加载失败 (降级为 NEUTRAL): %s", e)
             return False
 
     def _emotion_sampler_thread(self):
-        """情绪副通道采样线程
-
-        每 3 秒从 PCM 缓冲区复制一份最近音频，喂给 SenseVoice 推断情绪。
-        只取情绪标签，不用它的文字（文字精度不如 Paraformer/DashScope）。
-        """
+        """情绪副通道：每 3 秒采样 PCM，喂给 SenseVoice 提取情绪标签"""
         logger.info("情绪采样副通道线程已启动 (每3秒采样)")
-
-        # 懒加载 SenseVoice（在线程内部加载，避免阻塞主启动流程 30-60 秒）
         if not self._init_sensevoice_model():
             logger.warning("情绪采样线程：SenseVoice 加载失败，线程退出")
             return
-
-        # 情绪标签正则：匹配 <|HAPPY|>, <|SAD|>, <|ANGRY|>, <|NEUTRAL|>, <|EMO_UNKNOWN|>
         _emo_pattern = re.compile(r'<\|(HAPPY|SAD|ANGRY|NEUTRAL|EMO_UNKNOWN)\|>')
-        # EMO_UNKNOWN 映射表（SenseVoice 对非语音/不确定内容输出 EMO_UNKNOWN）
         _emo_map = {"EMO_UNKNOWN": "NEUTRAL"}
-
         while self.is_running:
             time.sleep(3)
-
-            # 从缓冲区复制最近的 PCM 数据
             with self._emotion_pcm_lock:
                 if not self._emotion_pcm_buffer:
                     continue
                 pcm_chunks = list(self._emotion_pcm_buffer)
                 self._emotion_pcm_buffer.clear()
-
             audio_block = np.concatenate(pcm_chunks)
-
-            # 静音跳过
             rms = float(np.sqrt(np.mean(audio_block ** 2)))
             if rms < 0.005:
                 continue
-
             if self._sensevoice_model is None:
                 continue
-
             try:
-                res = self._sensevoice_model.generate(
-                    input=audio_block,
-                    batch_size_s=60,
-                    disable_pbar=True,
-                )
+                res = self._sensevoice_model.generate(input=audio_block, batch_size_s=60, disable_pbar=True)
                 if res and len(res) > 0:
                     raw_text = res[0].get("text", "")
                     match = _emo_pattern.search(raw_text)
@@ -301,8 +275,7 @@ class AudioListener:
                             logger.info("🎭 情绪变化: %s → %s", self._current_emotion, new_emotion)
                         self._current_emotion = new_emotion
             except Exception as e:
-                logger.debug("SenseVoice 情绪推断异常 (不影响主流程): %s", str(e)[:80])
-
+                logger.debug("SenseVoice 推断异常: %s", str(e)[:80])
         logger.info("情绪采样副通道线程已退出。")
 
     # ==========================================
@@ -320,7 +293,7 @@ class AudioListener:
             try:
                 chunk = self.audio_queue.get(timeout=0.5)
                 buffer.append(chunk)
-                # 同时喂给情绪副通道缓冲区
+                # 喂给情绪副通道
                 with self._emotion_pcm_lock:
                     self._emotion_pcm_buffer.append(chunk.copy())
                     if len(self._emotion_pcm_buffer) > 50:
@@ -435,9 +408,7 @@ class AudioListener:
                         logger.info("[Cloud ASR]: %s (情绪=%s)", text, asr_callback_ref._current_emotion)
                         if asr_callback_ref.callback:
                             if EmotionText is not None:
-                                asr_callback_ref.callback(
-                                    EmotionText(text, asr_callback_ref._current_emotion)
-                                )
+                                asr_callback_ref.callback(EmotionText(text, asr_callback_ref._current_emotion))
                             else:
                                 asr_callback_ref.callback(text)
 
@@ -533,10 +504,9 @@ class AudioListener:
 
             silence_count = 0
 
-            # 同时喂给情绪副通道缓冲区
+            # 喂给情绪副通道（云端路径）
             with self._emotion_pcm_lock:
                 self._emotion_pcm_buffer.append(chunk.copy())
-                # 限制缓冲区大小：最多保留 5 秒音频 (约 50 个 0.1s chunk)
                 if len(self._emotion_pcm_buffer) > 50:
                     self._emotion_pcm_buffer = self._emotion_pcm_buffer[-50:]
 
@@ -902,13 +872,6 @@ class AudioListener:
             )
         self.process_thread.start()
 
-        # ====== 启动 SenseVoice 情绪副通道 ======
-        # 模型在线程内部懒加载（首次下载 ~900MB + 加载 30-60s），不阻塞主启动流程
-        self._emotion_thread = threading.Thread(
-            target=self._emotion_sampler_thread, daemon=True, name="Emotion-Sampler"
-        )
-        self._emotion_thread.start()
-
         if self.engine == "scrcpy":
             self._start_scrcpy_capture()
         elif self.engine == "sck":
@@ -917,6 +880,14 @@ class AudioListener:
             self._start_wasapi_capture()
         else:
             self._start_sd_capture()
+
+        # (原先的 _silence_probe 被移除，因为它本身存在因消费者消费过快导致音频队列必定假定为空的逻辑 Bug)
+
+        # ====== 启动 SenseVoice 情绪副通道（在引擎和探针之后） ======
+        self._emotion_thread = threading.Thread(
+            target=self._emotion_sampler_thread, daemon=True, name="Emotion-Sampler"
+        )
+        self._emotion_thread.start()
 
     def stop_listening(self):
         self.is_running = False
