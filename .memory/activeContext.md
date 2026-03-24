@@ -2,24 +2,19 @@
 
 ## 当前状态
 - 项目主干线：v2.2（main 分支）
-- 精修计划4步中已完成：精修1✅ 精修2✅ 精修3✅ 精修4✅
-- 所有精修均已落地并 commit
+- 精修1（发送逻辑真机/模拟器双轨拆分）已完成，`_do_send` 已拆为 `_send_physical` + `_send_emulator`
+- 精修2（音频静音断连容灾）已完成，code44 不计入失败计数，3秒静默重连
 
 ## 上次做了什么
-1. 精修2: `core/audio_listener.py` 的 `on_error` 回调中，对 `status_code==44` (NO_VALID_AUDIO_ERROR) 做特殊处理——不标记 `error_occurred`，日志降为 DEBUG，让外层循环静默重连，`_cloud_failures` 不递增。
-2. 精修3: `web/app.py` 退出检测间隔从 30s 调低到 10s，提高退出直播间的检测灵敏度。
-3. commit: `454d06e` "精修2+3: 音频code44静默重连不计失败 + 退出检测间隔30s→10s"
-
-## 精修完成情况
-- 精修1（发送逻辑双轨拆分）：在之前提交 `2bef1e1` 中已完成（_send_physical + _send_emulator）
-- 精修2（code44容灾）：commit `454d06e` 完成
-- 精修3（退出检测参数微调）：阈值≥5 和关键词早已到位，间隔在 `454d06e` 中从30s调到10s
-- 精修4（ADB并发锁）：在之前提交中已完成（_adb_lock 已存在于 adb_controller.py）
+1. 确认精修1已存在：`core/responder.py` 第639行 `_do_send` 已为路由器，第663行 `_send_physical`、第743行 `_send_emulator` 双轨方法完整
+2. 执行精修2：修改 `core/audio_listener.py` 的 `_ASRCallback.on_error`，增加 `silence_disconnect` 标记
+3. 外层重连逻辑：code44 静音断连时等 3 秒后静默重连，`_cloud_failures` 计数器不递增
+4. 语法检查通过，已 commit: `精修2: 音频静音断连容灾，code44不计失败`
 
 ## 下一步具体操作
-- 精修计划全部完成，可以进入实测阶段
-- 建议在有实际直播声音的环境下运行完整测试
+- 精修3：退出检测参数微调（`web/app.py`）——阈值已是5次，需确认关键词和间隔
+- 精修4：ADB 截图并发锁（`core/adb_controller.py`）
 
 ## 关键报错和技术决策
-- code44 是静音时阿里百炼 DashScope 的正常断连信号，不应计入连续失败次数，否则静默环境下5次code44就会降级到本地 FunASR
-- 退出检测间隔选择10s而非5s：5s太频繁会和发送线程抢ADB截图导致卡顿；10s是合理折中
+- code44 (NO_VALID_AUDIO_ERROR) 是阿里百炼在持续静音时的正常断开行为，不应触发 FunASR 降级
+- 新增 `silence_disconnect` 布尔标记区分静音断连和真实错误，外层重连逻辑据此决定是否递增失败计数
