@@ -5,21 +5,20 @@ listener.py — 基于 ADB 截图 + EasyOCR 的微信视频号直播弹幕提取
   1. ADB exec-out screencap → PIL Image
   2. 裁剪弹幕区域（屏幕左下方）
   3. EasyOCR 识别中文文本
-  4. 按"昵称：消息"格式解析
   5. 去重后回调
 """
+import logging
 import time
 import re
 from collections import OrderedDict
-
 import numpy as np
-import easyocr
 from PIL import ImageFile
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 from config.settings import AppConfig
 from core.adb_controller import ADBController
+from core.ocr_service import OCRService
 from utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -93,18 +92,14 @@ class DanmuListener:
     else:
       logger.warning("未配置 BOT_NICKNAME，可能产生自回复死循环！")
 
-    # 初始化 EasyOCR（支持外部传入共享实例）
+    # 初始化 OcrService（支持外部直接传入对象或内部获取带锁懒加载的全局实例）
     if ocr_reader:
       self._reader = ocr_reader
-      logger.info("使用共享的 EasyOCR 实例")
+      logger.info("使用已共享的 OCR 实例")
     else:
-      logger.info("正在初始化 EasyOCR 模型（首次启动可能需要下载）...")
-      self._reader = easyocr.Reader(
-        ['ch_sim'],  # 简体中文
-        gpu=False,  # MuMu 场景不需要 GPU
-        verbose=False
-      )
-    logger.info("EasyOCR 初始化完成")
+      self._ocr_service = OCRService.get_instance()
+      self._reader = self._ocr_service.get_reader()
+      logger.info("获取全局共享 OCR 服务完成")
 
   def _report(self, msg):
     """内部辅助：同时输出 logger 和 on_status 回调"""
@@ -148,13 +143,9 @@ class DanmuListener:
           time.sleep(retry_interval)
         continue
 
-      # 2. 裁剪屏幕下半部并 OCR
+      # 2. 调用全局 OCR 服务只扫描屏幕下半部（y_start_ratio=0.5）
       try:
-        arr = np.array(img)
-        h, w = arr.shape[:2]
-        crop_y = int(h * 0.5)
-        cropped = arr[crop_y:, :, :]
-        res = self._reader.readtext(cropped)
+        results = self._ocr_service.scan_region(img, y_start_ratio=0.5, conf_threshold=0.3)
       except Exception as e:
         reason = f"OCR 引擎异常: {str(e)[:60]}"
         self._report(f"❌ 探测失败 - {reason}")
@@ -162,7 +153,7 @@ class DanmuListener:
           time.sleep(retry_interval)
         continue
 
-      if not res:
+      if not results:
         self._report("❌ 探测失败 - OCR 未识别到任何文字（屏幕可能全黑或加载中）")
         if attempt < max_attempts - 1:
           time.sleep(retry_interval)
@@ -170,10 +161,11 @@ class DanmuListener:
 
       # 3. 搜索关键词按钮
       btn_y = None
-      for (bbox, text, conf) in res:
-        if conf > 0.3 and any(kw in text for kw in keywords):
-          ys = [p[1] for p in bbox]
-          btn_y = int((min(ys) + max(ys)) / 2) + crop_y
+      for (text, conf, cx, cy, bbox) in results:
+        if any(kw in text for kw in keywords):
+          btn_y = cy
+          # scan_region 已经是绝对坐标，直接取图高宽推算
+          h, w = img.height, img.width
           break
 
       if btn_y:
@@ -189,7 +181,7 @@ class DanmuListener:
         return
 
       # 列出 OCR 扫到的文字帮助排查
-      ocr_texts = [f"{t[1]}({t[2]:.1f})" for t in res[:5]]
+      ocr_texts = [f"{t[0]}({t[1]:.1f})" for t in results[:5]]
       self._report(
         f"❌ 探测失败 - 未找到弹幕输入框关键词{keywords}，"
         f"OCR 识别到: {', '.join(ocr_texts)}..."
