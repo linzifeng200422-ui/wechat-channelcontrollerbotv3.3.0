@@ -21,10 +21,14 @@ try:
     import Quartz
     import Quartz.CoreGraphics as CG
     from AppKit import NSPasteboard, NSStringPboardType
+    import Vision
+    import CoreFoundation
 except ImportError:
     Quartz = None
     CG = None
     NSPasteboard = None
+    Vision = None
+    CoreFoundation = None
 
 from PIL import Image
 
@@ -230,14 +234,166 @@ class IOSMirrorController:
         kv_up = CG.CGEventCreateKeyboardEvent(None, 36, False)
         CG.CGEventPost(CG.kCGHIDEventTap, kv_up)
 
+    def press_back(self):
+        """模拟滑动返回 (从屏幕左边缘向右滑)"""
+        win_info = self._find_window()
+        if not win_info:
+            return
+            
+        start_x = win_info["x"] + 10
+        start_y = win_info["y"] + int(win_info["h"] / 2)
+        end_x = win_info["x"] + int(win_info["w"] / 2)
+        end_y = start_y
+        
+        self._swipe_native(start_x, start_y, end_x, end_y)
+
+    def _swipe_native(self, sx: int, sy: int, ex: int, ey: int, duration: float = 0.2):
+        """底层的 Quartz 鼠标滑动发包"""
+        steps = int(duration * 60) # 60fps
+        
+        # Mouse Down
+        point_start = CG.CGPoint(sx, sy)
+        ev_down = CG.CGEventCreateMouseEvent(None, CG.kCGEventLeftMouseDown, point_start, CG.kCGMouseButtonLeft)
+        CG.CGEventPost(CG.kCGHIDEventTap, ev_down)
+        time.sleep(0.01)
+        
+        # Dragging
+        for i in range(1, steps + 1):
+            curr_x = sx + (ex - sx) * (i / steps)
+            curr_y = sy + (ey - sy) * (i / steps)
+            point_drag = CG.CGPoint(curr_x, curr_y)
+            ev_drag = CG.CGEventCreateMouseEvent(None, CG.kCGEventLeftMouseDragged, point_drag, CG.kCGMouseButtonLeft)
+            CG.CGEventPost(CG.kCGHIDEventTap, ev_drag)
+            time.sleep(duration / steps)
+            
+        # Mouse Up
+        point_end = CG.CGPoint(ex, ey)
+        ev_up = CG.CGEventCreateMouseEvent(None, CG.kCGEventLeftMouseUp, point_end, CG.kCGMouseButtonLeft)
+        CG.CGEventPost(CG.kCGHIDEventTap, ev_up)
+
+    # ==================== Vision OCR 与动态定位 ====================
+    
+    def ocr_screen(self) -> list:
+        """
+        截取镜像屏幕并进行原生 OCR 识别
+        返回结构: [{"text": "识别的文字", "x": 屏幕x, "y": 屏幕y, "w": 宽, "h": 高}, ...]
+        """
+        img = self.screenshot()
+        if not img or not Vision:
+            return []
+            
+        # 转换为 Vision 需要的数据格式
+        img_bytes = BytesIO()
+        img.save(img_bytes, format="PNG")
+        image_data = img_bytes.getvalue()
+        
+        # 结果槽
+        results = []
+        
+        def _request_handler(request, error):
+            if error:
+                logger.error(f"Vision OCR Error: {error}")
+                return
+            observations = request.results()
+            if not observations:
+                return
+                
+            win_info = self._window_info
+            win_w = win_info["w"]
+            win_h = win_info["h"]
+                
+            for obs in observations:
+                # 获取文字最精准的候选项
+                top_candidate = obs.topCandidates_(1)
+                if not top_candidate:
+                    continue
+                text_val = top_candidate[0].string()
+                
+                # Vision 坐标系是相对于左下角 (0, 0), 而 macOS/Image 是左上角
+                # boundBox 取值 0.0 - 1.0
+                bbox = obs.boundingBox()
+                
+                # 转换到镜像窗口相对坐标(左上角为0,0)
+                rel_x = int(bbox.origin.x * win_w)
+                rel_y = int((1.0 - bbox.origin.y - bbox.size.height) * win_h)
+                rel_w = int(bbox.size.width * win_w)
+                rel_h = int(bbox.size.height * win_h)
+                
+                results.append({
+                    "text": text_val,
+                    "x": rel_x,    # 相对窗口左上角 x
+                    "y": rel_y,    # 相对窗口左上角 y
+                    "w": rel_w,
+                    "h": rel_h,
+                    "center_x": rel_x + rel_w // 2,
+                    "center_y": rel_y + rel_h // 2
+                })
+
+        handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(image_data, None)
+        request = Vision.VNRecognizeTextRequest.alloc().initWithCompletionHandler_(_request_handler)
+        
+        # 设置支持中文 (zh-Hans, en-US)
+        request.setRecognitionLanguages_(["zh-Hans", "zh-Hant", "en-US"])
+        request.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
+        request.setUsesLanguageCorrection_(True)
+        
+        # 只有最新的 pyobjc 才好包装 error，简单的处理即可
+        success, error = handler.performRequests_error_([request], None)
+        if not success:
+            logger.error(f"OCR Execute Failed: {error}")
+            
+        return results
+
+    def find_and_click(self, text_or_list: str | list) -> bool:
+        """
+        通过屏幕 OCR 查找指定文字并点击其中心点
+        适配 adb_controller 的级联查找习惯
+        """
+        if not self._find_window():
+            return False
+            
+        targets = text_or_list if isinstance(text_or_list, list) else [text_or_list]
+        boxes = self.ocr_screen()
+        
+        for tgt in targets:
+            tgt_lower = tgt.lower()
+            # 完整匹配优先
+            for b in boxes:
+                if b["text"].lower() == tgt_lower:
+                    self.tap(b["center_x"], b["center_y"])
+                    logger.debug(f"OCR 点击成功 (完整匹配): '{tgt}'")
+                    return True
+                    
+            # 包含匹配兜底
+            for b in boxes:
+                if tgt_lower in b["text"].lower() or b["text"].lower() in tgt_lower:
+                    self.tap(b["center_x"], b["center_y"])
+                    logger.debug(f"OCR 点击成功 (包含匹配): '{tgt}' at '{b['text']}'")
+                    return True
+                    
+        return False
+        
+    def find_element(self, text: str) -> str | None:
+        """
+        兼容 ADB 方法: 如果找到就返回个坐标字符串, 因为没有 xml id
+        """
+        boxes = self.ocr_screen()
+        for b in boxes:
+            if text in b["text"]:
+                return f"{b['center_x']},{b['center_y']}"
+        return None
+
 if __name__ == '__main__':
     logging.basicConfig(level=logging.DEBUG)
     ctrl = IOSMirrorController()
     if ctrl.is_alive():
         print("找到了 iOS 镜像窗口！")
-        # 简单测试一下截图
-        img = ctrl.screenshot()
-        if img:
-            print(f"成功获取截图！尺寸: {img.size}")
+        
+        # 测一下 OCR
+        # t0 = time.time()
+        # ocr_res = ctrl.ocr_screen()
+        # print(f"OCR 耗时: {time.time()-t0:.2f}s, 结果: {len(ocr_res)} 条")
+        # for b in ocr_res:
+            # print(f" - {b['text']} @ ({b['x']}, {b['y']})")
     else:
         print("未开启镜像窗口或缺乏权限")
