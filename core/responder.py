@@ -160,6 +160,9 @@ class Responder:
   DAILY_SEND_LIMIT = 200
   # 防封：连续发送多少条后触发冷却翻倍
   CONSECUTIVE_THRESHOLD = 5
+  # 防封：指令直通（扣1/刷起来等）连续上限，超过后降级为普通消息恢复沉默/去重
+  CMD_ECHO_BURST_LIMIT = 3
+  CMD_ECHO_COOLDOWN = 15  # 指令冷却周期（秒），超过此时间重置计数
 
   def __init__(self, app_config: AppConfig = None, adb=None, ocr_reader=None):
     if app_config is None:
@@ -182,6 +185,9 @@ class Responder:
     
     # 指令直通标记：generate_reply 命中指令后标记，send_reply 中绕过沉默/去重
     self._last_cmd_echo = False
+    # 指令直通独立限流：防止高频带节奏主播导致连续密集扣1暴露机器人
+    self._cmd_echo_count = 0
+    self._cmd_echo_last_time = 0.0
     
     # 策略3：发送历史环形缓冲区，防止发送极度类似的话术
     self._sent_history = deque(maxlen=10)
@@ -774,6 +780,22 @@ class Responder:
 
     return True
 
+  def _cleanup_emulator_residue(self):
+    """
+    模拟器残留状态清理：点击屏幕上半区空白处安全收起残留输入弹窗。
+    不能用 BACK（模拟器上 BACK = 退出直播间），用 tap 收起更安全。
+    """
+    try:
+      img = self.adb.screenshot()
+      if img:
+        w, h = img.size
+        # 点击屏幕上半部分 30% 处的中央（远离底部输入框和各种按钮）
+        self.adb.tap(w // 2, int(h * 0.3))
+        time.sleep(0.5)
+        logger.debug("🧹 模拟器残留清理：已点击屏幕空白区域收起输入弹窗")
+    except Exception as e:
+      logger.debug("模拟器残留清理异常: %s", e)
+
   def _send_emulator(self, reply_text: str, chat_pos: tuple) -> bool:
     """
     模拟器发送策略 — 纯直线流
@@ -806,6 +828,7 @@ class Responder:
     img_after_send = self.adb.screenshot()
     if not self._verify_sent_text(img_after_send, reply_text):
       logger.warning("⚠️ 发送验证失败：OCR 未在屏幕上捕捉到目标文本（%s）。", reply_text[:10])
+      self._cleanup_emulator_residue()
       return False
 
     return True
@@ -866,6 +889,18 @@ class Responder:
       is_cmd = getattr(self, '_last_cmd_echo', False)
       self._last_cmd_echo = False  # 立即重置，防止后续非指令消息误用
 
+      # 指令直通独立限流：连续指令超过阈值后降级为普通消息
+      if is_cmd:
+        now_cmd = time.time()
+        if now_cmd - self._cmd_echo_last_time > self.CMD_ECHO_COOLDOWN:
+          self._cmd_echo_count = 0  # 超过冷却周期，重置计数
+        self._cmd_echo_count += 1
+        self._cmd_echo_last_time = now_cmd
+        if self._cmd_echo_count > self.CMD_ECHO_BURST_LIMIT:
+          logger.warning("🚦 指令限流：连续 %d 次指令直通，降级为普通消息（恢复沉默/去重检查）",
+                         self._cmd_echo_count)
+          is_cmd = False  # 降级：恢复沉默概率和去重检查
+
       # 策略2：沉默概率计算。指令直通结果不参与沉默跳过（主播喊扣1时真人100%执行）
       if self._strategy_switches.get('silence_skip', True) and not is_cmd:
         skip_prob = _STAGE_SKIP_PROB.get(sales_stage, 0.2)
@@ -888,7 +923,7 @@ class Responder:
       for attempt in range(2):
         if attempt > 0:
           logger.info("重试发送（第 %d 次）...", attempt)
-          # 模拟器没有软键盘，按 BACK 就是退出直播间，所以模拟器上绝对不按
+          # 真机：仅在键盘弹出时按 BACK；模拟器：tap 空白区清理残留
           if self.adb.is_physical_device:
             try:
               import subprocess as _sp
@@ -899,6 +934,8 @@ class Responder:
                 logger.warning("🛡️ 重试前拦截盲退：键盘未弹出，跳过 BACK")
             except Exception:
               pass
+          else:
+            self._cleanup_emulator_residue()
           time.sleep(0.8)
 
         try:
@@ -912,13 +949,20 @@ class Responder:
             self._last_consecutive_reset = time.time()
             logger.info("✅ 弹幕发送成功（已验证）[今日第 %d/%d 条]",
                         self._daily_count, self.DAILY_SEND_LIMIT)
+            # 85% 概率额外点击一个官方推荐气泡（模拟真人浏览习惯）
+            if random.random() < 0.85:
+              time.sleep(random.uniform(2.0, 5.0))  # 真人不会发完马上点气泡
+              try:
+                self._try_click_suggestion()
+              except Exception as e:
+                logger.debug("气泡点击异常（不影响发送）: %s", e)
             return True
         except Exception as e:
           logger.error("发送异常: %s", str(e)[:120])
 
       # 所有尝试均失败
       logger.error("❌ 弹幕发送失败（已重试），放弃: %s", reply_text[:20])
-      # 模拟器上绝对不按 BACK；真机上仅在键盘弹出时才按
+      # 真机上仅在键盘弹出时才按 BACK；模拟器上用 tap 空白区清理残留
       if self.adb.is_physical_device:
         try:
           import subprocess as _sp
@@ -927,6 +971,8 @@ class Responder:
             self.adb.press_back()
         except Exception:
           pass
+      else:
+        self._cleanup_emulator_residue()
       return False
 
 

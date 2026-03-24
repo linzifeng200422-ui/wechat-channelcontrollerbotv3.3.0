@@ -249,6 +249,20 @@ class ADBController:
     # 根据设备地址特征自动判断是否为真实物理手机（非模拟器）
     _emu_prefixes = ("127.0.0.1", "emulator", "localhost", "10.0.2.")
     self.is_physical_device = not any(self.device.startswith(p) for p in _emu_prefixes)
+
+    # 深度指纹探测：即使 IP 地址看似真机，也通过 getprop 二次确认
+    # 解决远程模拟器（如 192.168.x.x 连接的 MuMu）被误判为真机的致命问题
+    if self.is_physical_device:
+      for prop_name, keyword, brand in self._EMULATOR_FINGERPRINTS:
+        val = self._run_text(["shell", "getprop", prop_name], timeout=2)
+        if not val:
+          continue
+        if keyword == "" or keyword in val.lower():
+          logger.warning("⚠️ 深度指纹修正：IP 看似真机，但 %s=%s 命中「%s」，修正为模拟器",
+                         prop_name, val, brand)
+          self.is_physical_device = False
+          break
+
     logger.info("设备类型: %s", "物理真机" if self.is_physical_device else "模拟器")
 
     # 首次运行检查并安装 UIA2 APK
