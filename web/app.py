@@ -111,7 +111,7 @@ _ws_handler = SocketIOLogHandler()
 _ws_handler.setFormatter(logging.Formatter('%(message)s'))
 _log_fmt = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 for name in ['core.adb_controller', 'core.responder', 'core.audio_listener',
-             'core.sales_strategy', '__main__']:
+             'core.sales_strategy', 'core.listener', '__main__']:
   _logger = logging.getLogger(name)
   _logger.addHandler(_ws_handler)
   # 确保有 StreamHandler（终端/文件输出），避免日志只推 WebSocket 而终端看不到
