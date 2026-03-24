@@ -29,7 +29,7 @@ class DummyADB:
     def input_text(self, text): return True
 
 print("=== 初始化打桩测试环境 ===")
-resp = Responder(app_config=cfg, adb=DummyADB(), ocr_reader=MagicMock())
+resp = Responder(app_config=cfg, adb=DummyADB())
 resp._last_reply_time = 0
 
 print("\n" + "#"*60)

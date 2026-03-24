@@ -32,7 +32,7 @@ def fake_do_send(self, reply_text):
 
 Responder._do_send = fake_do_send
 
-resp = Responder(app_config=cfg, adb=DummyADB(), ocr_reader=MagicMock())
+resp = Responder(app_config=cfg, adb=DummyADB())
 
 print("\n" + "="*70)
 print("【场景 A】原生/全关模式：完全关闭所有特色拟人功能")

@@ -1,7 +1,6 @@
 import time
 import logging
 import sys
-import easyocr
 import platform
 
 # 强制将标准输出和标准错误均设为无缓冲
@@ -19,9 +18,7 @@ def main():
     logger.info("--- 开始初始化测试脚本 ---")
     cfg = AppConfig.from_env()
     adb = ADBController(config=cfg)
-    logger.info("加载 EasyOCR 中... (可能需要1分钟)")
-    reader = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
-    responder = Responder(app_config=cfg, adb=adb, ocr_reader=reader)
+    responder = Responder(app_config=cfg, adb=adb)
 
     print("\n" + "="*50)
     print("开始发送3条测试消息 (文本: '测试')")
