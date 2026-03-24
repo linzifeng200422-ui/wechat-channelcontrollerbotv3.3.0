@@ -536,10 +536,21 @@ class Responder:
       if scan_img is None:
         return False
       arr = np.array(scan_img)
-      h = arr.shape[0]
+      h, w = arr.shape[:2]
       crop_y_start = int(h * 0.4)
       crop_y_end = int(h * 0.9)
       cropped = arr[crop_y_start:crop_y_end, :, :]
+
+      # 高分辨率缩放：与 _find_button_pos 同策略，提升 OCR 识别率
+      if w > 800:
+        from PIL import Image as _PILImage
+        target_w = 720
+        crop_h = cropped.shape[0]
+        target_h = int(crop_h * target_w / w)
+        cropped_pil = _PILImage.fromarray(cropped)
+        cropped_pil = cropped_pil.resize((target_w, target_h), _PILImage.LANCZOS)
+        cropped = np.array(cropped_pil)
+
       results = reader.readtext(cropped)
 
       for (bbox, text, conf) in results:
