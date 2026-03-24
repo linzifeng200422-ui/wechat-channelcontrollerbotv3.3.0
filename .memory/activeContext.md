@@ -1,21 +1,18 @@
-# 视频号场控机器人 状态跟踪
+# 当前上下文 (Active Context)
 
 ## 当前状态
-- 项目主干线：v2.2
-- 四步精修全部完成，代码验证通过。
+- 用户询问 `core/listener.py` 的小版本演进说明及现有的架构（脚手架）。
+- 已通过 git commit 与 `core/listener.py` 源码完成了回顾分析。
 
-## 上次做了什么
-1. 验证确认精修1-4全部已在代码中落地：
-   - 精修1: `core/responder.py` — `_do_send` 拆分为 `_send_physical` / `_send_emulator` 双轨路由
-   - 精修2: `core/audio_listener.py` — code44 静音断连不计失败，等3秒静默重连
-   - 精修3: `web/app.py` — 退出检测阈值提升至 ≥5 次
-   - 精修4: `core/adb_controller.py` — `_adb_lock` 并发锁保护 `screenshot()` 和 `tap()`
-2. 语法检查全部通过，已 commit。
+## 上次执行
+- 执行过 `git log -p core/listener.py` 查找该文件的历史改动点。
+- 阅读了 `core/listener.py` 全部代码。
+- 创建了 `.memory` 文件夹为之后提供 context 跟踪状态。
 
-## 下一步具体操作
-- 可进行集成测试，验证多线程并发下 ADB 截图/点击的稳定性
-- 根据用户反馈继续迭代其他功能
+## 下一步计划
+- 回答用户关于 `listener.py` 小改动历史与包含全自动坐标演算的类的脚手架结构解析。
 
-## 关键报错和技术决策
-- **锁粒度设计**: `_adb_lock` 只包裹 `self._run()` 调用那一行（ADB subprocess 执行），不锁 PIL 解码和坐标计算，最小化阻塞时间
-- **UIA2 不受锁影响**: `input_text()` 走 HTTP 请求（requests 库），不经过 ADB 管道，无需加锁
+## 关键技术决策 / 架构备忘
+- `listener.py` 已包含自适应分辨率弹幕区域抓取（通过 OCR “聊一聊” 倒推区域），以及 `ImageFile.LOAD_TRUNCATED_IMAGES` 异常避坑方案。
+- `DanmuListener` 内部采用 `OrderedDict` 控制 `self._seen_texts` 防止内存泄漏。
+- 依赖 `EasyOCR` 执行提取，具备指数退避重连机制。
