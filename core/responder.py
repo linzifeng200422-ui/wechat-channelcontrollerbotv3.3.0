@@ -21,12 +21,12 @@ import re
 from collections import deque
 from datetime import date
 
-import easyocr
 import numpy as np
 from openai import OpenAI
 
 from config.settings import AppConfig
 from core.adb_controller import ADBController
+from core.ocr_service import OCRService
 from utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -195,8 +195,8 @@ class Responder:
     # 并发发送锁（防止多个线程同时调用 do_send 导致 ADB 抢占、像素差验证错乱）
     self._send_lock = threading.Lock()
 
-    # OCR reader（优先使用外部传入的共享实例）
-    self._ocr = ocr_reader
+    # ====== 全局共享 OCR 服务 ======
+    self._ocr_service = OCRService.get_instance()
 
     # 坐标缓存：记住上次 OCR 成功定位到的按钮坐标，下次直接复用谱过 OCR
     # 格式: {"key": {"pos": (x, y), "ts": time.time()}}
@@ -217,18 +217,6 @@ class Responder:
     # 连续发 N 条后冷却翻倍，空闲 15 分钟后重置
     self._consecutive_sends = 0
     self._last_consecutive_reset = time.time()
-
-    # [关键优化] 提前在后台线程预热 EasyOCR（避免懒加载时 ~65s 阻塞导致 UIA2 session 超时失效）
-    # 外部传入了 ocr_reader 则直接复用，不重复加载
-    if self._ocr is None:
-      import threading as _threading
-      def _warmup():
-        logger.info("后台预热 EasyOCR 模型（避免首次发送时阻塞）...")
-        self._ocr = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
-        logger.info("EasyOCR 预热完成，首次发送将零延迟加载")
-      _threading.Thread(target=_warmup, daemon=True, name="EasyOCR-Warmup").start()
-
-
   def _get_llm_client(self):
     """延迟并动态实例化 OpenAI 客户端，当 API Key 改变时自动重建"""
     current_key = self.config.LLM_API_KEY
@@ -445,44 +433,22 @@ class Responder:
     # 没匹配且不在 12 阶段中，不回防暴露
     return ""
 
-  def _ensure_ocr(self):
-    """惰性初始化 OCR reader（首次调用时才加载模型）"""
-    if self._ocr is None:
-      logger.info("初始化 EasyOCR（仅首次）...")
-      self._ocr = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
-    return self._ocr
-
   def _find_button_pos(self, img, keyword: str) -> tuple | None:
     """
     用 OCR 在截图上定位按钮文字的中心坐标
     
-    优化策略：只裁剪屏幕底部 1/3 区域进行 OCR 推理
-    按钮（聊一聊/发送）永远在屏幕下半部分，裁剪后推理面积减少 ~66%，速度提升 2-3 倍
+    优化策略：调用全局 OCR 服务，只扫描屏幕底部 1/2 区域
     返回的坐标已换算回全屏绝对坐标
     """
     if img is None:
       return None
     try:
-      reader = self._ensure_ocr()
-      arr = np.array(img)
-      h, w = arr.shape[:2]
-      # 只取底部 1/2 进行 OCR，适配不同屏占比的实机
-      crop_y = int(h * 0.5)
-      cropped = arr[crop_y:, :, :]
-
-      results = reader.readtext(cropped)
-      for (bbox, text, conf) in results:
-        if conf < 0.3:
-          continue
-        if keyword in text.strip():
-          xs = [p[0] for p in bbox]
-          ys = [p[1] for p in bbox]
-          cx = int((min(xs) + max(xs)) / 2)
-          cy = int((min(ys) + max(ys)) / 2) + crop_y
-          logger.debug("OCR 定位 '%s' → (%d, %d) [裁剪区域]", keyword, cx, cy)
-          # 缓存成功坐标，带时间戳实现 TTL 期限
-          self._cached_pos[keyword] = {"pos": (cx, cy), "ts": time.time()}
-          return (cx, cy)
+      pos = self._ocr_service.find_keyword_center(img, [keyword], y_start_ratio=0.5)
+      if pos:
+        logger.debug("OCR 定位 '%s' → (%d, %d)", keyword, pos[0], pos[1])
+        # 缓存成功坐标，带时间戳实现 TTL 期限
+        self._cached_pos[keyword] = {"pos": pos, "ts": time.time()}
+        return pos
     except Exception as e:
       logger.debug("OCR 定位 '%s' 失败: %s", keyword, e)
     return None
@@ -524,21 +490,18 @@ class Responder:
     防止万人直播间弹幕滚动极快导致自己的消息被刷走。
     """
     def _ocr_match_once(scan_img) -> bool:
-      """对单张截图执行一次 OCR 匹配"""
+      """对单张截图执行一次 OCR 匹配（调用全局服务，扫描中下部 40%~90%）"""
       if scan_img is None:
         return False
-      arr = np.array(scan_img)
-      h, w = arr.shape[:2]
-      crop_y_start = int(h * 0.4)
-      crop_y_end = int(h * 0.9)
-      cropped = arr[crop_y_start:crop_y_end, :, :]
+        
+      results = self._ocr_service.scan_region(
+          scan_img, 
+          y_start_ratio=0.4, 
+          y_end_ratio=0.9, 
+          conf_threshold=0.3
+      )
 
-
-      results = reader.readtext(cropped)
-
-      for (bbox, text, conf) in results:
-        if conf < 0.3:
-          continue
+      for (text, conf, cx, cy, bbox) in results:
         clean_t = clean(text)
         # 匹配优先级1: 包含"我"且包含目标内容
         if "我" in clean_t and clean_target in clean_t:
@@ -559,7 +522,6 @@ class Responder:
       return False
 
     try:
-      reader = self._ensure_ocr()
       clean = lambda t: re.sub(r'[^\w\u4e00-\u9fa5]', '', t)
       clean_target = clean(target_text)
       if not clean_target:
@@ -598,30 +560,18 @@ class Responder:
       if img is None:
         return False
       
-      reader = self._ensure_ocr()
-      arr = np.array(img)
-      h, w = arr.shape[:2]
-      
       # 推荐气泡一般出现在屏幕底部 1/2 区域、弹幕列表的下方
-      crop_y = int(h * 0.5)
-      cropped = arr[crop_y:, :, :]
+      results = self._ocr_service.scan_region(img, y_start_ratio=0.5, conf_threshold=0.5)
       
-      results = reader.readtext(cropped)
-      
-      # 寻找气泡候选：短文本（2~8字）、置信度较高、排除已知按钮文字
+      # 寻找气泡候选：短文本（2~8字）、排除已知按钮文字
       excluded = {"聊一聊", "说点什么", "参与讨论", "写评论", "发送", "发表", "关注", "分享", "礼物"}
       candidates = []
-      for (bbox, text, conf) in results:
+      for (text, conf, cx, cy, bbox) in results:
         text_clean = text.strip()
-        if conf < 0.5 or len(text_clean) < 1 or len(text_clean) > 8:
+        if len(text_clean) < 1 or len(text_clean) > 8:
           continue
         if text_clean in excluded:
           continue
-        # 计算文本中心坐标（换算回全屏坐标）
-        xs = [p[0] for p in bbox]
-        ys = [p[1] for p in bbox]
-        cx = int((min(xs) + max(xs)) / 2)
-        cy = int((min(ys) + max(ys)) / 2) + crop_y
         candidates.append((text_clean, cx, cy, conf))
       
       if not candidates:
