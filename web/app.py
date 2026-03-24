@@ -456,6 +456,7 @@ def _api_start_internal(data):
 
       if not reply or not _bot_running:
         return
+      _sending_lock[0] = True  # 上锁：暂停退出检测的 tap/OCR，防止干扰发送流程
       result = _responder.send_reply(reply, sales_stage=stage)
       if result:
         # 发送成功后只保留最新 1 条，防止旧内容主导 LLM 反复生成同款回复
