@@ -776,8 +776,6 @@ class Responder:
 
     return True
 
-    return True
-
   def send_reply(self, reply_text: str, sales_stage: str = "默认阶段") -> bool:
     """通过 ADB 在直播间发送弹幕（带验证 + 重试 + 并发锁 + 防封限流）"""
     if not reply_text:
