@@ -92,12 +92,13 @@ class DanmuListener:
     else:
       logger.warning("未配置 BOT_NICKNAME，可能产生自回复死循环！")
 
-    # 初始化 OcrService（支持外部直接传入对象或内部获取带锁懒加载的全局实例）
+    # 全局 OCR 服务（scan_region 等全部走这个单例）
+    self._ocr_service = OCRService.get_instance()
+    # 允许外部注入 reader（兼容旧接口），否则从全局服务懒加载
     if ocr_reader:
       self._reader = ocr_reader
-      logger.info("使用已共享的 OCR 实例")
+      logger.info("使用外部注入的 OCR 实例")
     else:
-      self._ocr_service = OCRService.get_instance()
       self._reader = self._ocr_service.get_reader()
       logger.info("获取全局共享 OCR 服务完成")
 

@@ -1,19 +1,17 @@
 # 当前上下文 (Active Context)
 
 ## 当前状态
-- `core/listener.py` OCR 坐标探测逻辑已改造完成并 commit。
+- 根据用户要求，已针对“未落地第 3 点”（音频流情绪识别 SER）完成了解决方案调研。
+- 结合 GitHub 业界开源实现以及本项目底层（FunASR / DashScope），输出了一套轻量级的情绪直通落地架构方案。
 
-## 上次执行
-- 新增 `_detect_danmu_region()` 方法：30 秒循环重试（每 3 秒一次，共 10 次），每次报告探测进度和失败原因
-- 彻底去掉 `.env DANMU_REGION` 降级逻辑
-- 新增 `_report()` 方法 + `on_status` 回调参数
-- 简化 `_scan_danmu()` 为只读缓存坐标
-- `start_listening()` 开头调用探测
-- `web/app.py` 补挂 `core.listener` 日志到 SocketIO
+## 上次做了什么
+- 针对 `responder.py` 的代码变迁做了一套极细改版复盘，并指出了高分屏下采样废除、上下文记忆无多轮抓取等未完全落地痛点。
+- 随后使用内置工具调研了 GitHub 关于 Speech Emotion Recognition（SER）+ LLM 的联动，确认了采用 `SenseVoiceSmall` 平替 `Paraformer` 来白嫖原生情感打标的技术路线。
 
-## 下一步计划
-- 用户确认后进行实际设备测试
+## 下一步具体操作
+- 等待用户确认对该【情绪提取方案】的接受程度。
+- 如果用户同意，可立刻编写实施代码，将 `AudioListener` 里的离线转录模型升级为支持情绪输出的模型。
 
-## 关键技术决策
-- 30 秒全部探测失败后 raise RuntimeError 而不是静默降级
-- 探测日志同时通过 logger（推送到 UI）和 on_status 回调输出
+## 关键报错和技术决策备忘
+- 废弃挂载笨重的 Wav2vec2 方案，因为当前已有 `FunASR` 依赖。最优解是修改 `AutoModel` 的模型参数为 `SenseVoiceSmall`。
+- 如果云端走 DashScope 长连接推送，目前 DashScope `paraformer-realtime-v2` 暂未提供原生情绪 tag，所以可能需要建立并行的本地特征捕获流。
