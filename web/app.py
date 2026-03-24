@@ -589,7 +589,7 @@ def _api_start_internal(data):
         if not hasattr(run_bot, '_exit_check_time'):
           run_bot._exit_check_time = now
           run_bot._exit_miss_count = 0
-        if now - run_bot._exit_check_time >= 30 and _adb:
+        if now - run_bot._exit_check_time >= 10 and _adb:
           run_bot._exit_check_time = now
           try:
             def _ocr_check_bottom(img):
