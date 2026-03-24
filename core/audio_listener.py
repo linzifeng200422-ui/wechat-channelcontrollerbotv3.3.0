@@ -306,9 +306,12 @@ class AudioListener:
             def __init__(self):
                 self.connected = False
                 self.error_occurred = False
+                # 静音断连标记：code44 触发时置 True，外层循环据此等 3s 后静默重连
+                self.silence_disconnect = False
 
             def on_open(self):
                 self.connected = True
+                self.silence_disconnect = False
                 logger.info("DashScope WebSocket 已连接")
 
             def on_close(self):
@@ -331,7 +334,8 @@ class AudioListener:
             def on_error(self, result):
                 # code=44 (NO_VALID_AUDIO_ERROR) 是静音时的正常行为，不计入错误
                 if getattr(result, 'status_code', None) == 44:
-                    logger.debug("DashScope ASR 静音断开 (code=44)，将静默重连")
+                    logger.debug("DashScope ASR 静音断开 (code=44)，将等 3s 后静默重连")
+                    self.silence_disconnect = True
                     self.connected = False  # 触发外层重连，但不标记为错误
                     return
                 self.error_occurred = True
@@ -393,16 +397,27 @@ class AudioListener:
 
             # 有音频数据，检查 WS 是否存活
             if rec is None or (cb and not cb.connected) or (cb and cb.error_occurred):
+                # 判断是否为 code44 静音断连（不计入失败计数，静默等 3s 再重连）
+                is_silence = cb and cb.silence_disconnect
                 _stop_ws()
-                logger.info("WebSocket 需要重连...")
+                if is_silence:
+                    logger.debug("静音断连(code44)，等待 3s 后静默重连...")
+                    time.sleep(3)
+                else:
+                    logger.info("WebSocket 需要重连...")
                 if _start_ws():
-                    _cloud_failures = 0
+                    if not is_silence:
+                        _cloud_failures = 0
                     logger.info("WebSocket 重连成功")
                 else:
-                    _cloud_failures += 1
-                    logger.warning("WebSocket 重连失败 (连续 %d 次)", _cloud_failures)
-                    if _cloud_failures >= 5:
-                        break
+                    if not is_silence:
+                        # 只有非静音断连(非 code44)才递增失败计数
+                        _cloud_failures += 1
+                        logger.warning("WebSocket 重连失败 (连续 %d 次)", _cloud_failures)
+                        if _cloud_failures >= 5:
+                            break
+                    else:
+                        logger.debug("静音重连失败，不计入失败计数，稍后再试")
                     time.sleep(1)
                     continue
 
