@@ -401,6 +401,7 @@ def _api_start_internal(data):
   _sales_strategy.on_stage_change = handle_stage_change
 
   _sending_in_progress = [False]  # 防止多线程并发生成同样的回复
+  _sending_lock = [False]  # 发送期间为 True，退出检测会跳过，避免 tap/OCR 竞争
 
   def try_send_reply(stage, context_list):
     """后台线程：生成并发送一条弹幕"""
@@ -468,6 +469,7 @@ def _api_start_internal(data):
           'stage': stage,
         })
     finally:
+      _sending_lock[0] = False  # 解锁：恢复退出检测
       _sending_in_progress[0] = False
 
   def handle_audio(text):
@@ -591,6 +593,9 @@ def _api_start_internal(data):
           run_bot._exit_miss_count = 0
         if now - run_bot._exit_check_time >= 10 and _adb:
           run_bot._exit_check_time = now
+          # 发送进行中时跳过退出检测，避免 tap/OCR 竞争导致互相干扰
+          if _sending_lock[0]:
+            continue
           try:
             def _ocr_check_bottom(img):
               import numpy as _np
