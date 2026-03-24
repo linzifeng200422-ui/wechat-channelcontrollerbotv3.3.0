@@ -30,6 +30,7 @@ from core.adb_controller import ADBController
 from core.responder import Responder, _STAGE_COOLDOWN_MAP
 from core.audio_listener import AudioListener
 from core.sales_strategy import SalesStrategy
+from core.ocr_service import OCRService
 
 if getattr(sys, 'frozen', False):
     # PyInstaller EXE 环境
@@ -376,13 +377,12 @@ def _api_start_internal(data):
 
   _adb = ADBController(config=_app_config)
 
-  # 共享 OCR reader
-  import easyocr
-  logging.getLogger('__main__').info("初始化 EasyOCR 模型...")
-  _ocr_reader = easyocr.Reader(['ch_sim'], gpu=False, verbose=False)
-  logging.getLogger('__main__').info("EasyOCR 初始化完成")
+  # ====== 全局共享 OCR 服务 ======
+  _ocr_service = OCRService.get_instance()
+  logging.getLogger('__main__').info("预热全局 EasyOCR 模型...")
+  _ocr_service.get_reader()
 
-  _responder = Responder(app_config=_app_config, adb=_adb, ocr_reader=_ocr_reader)
+  _responder = Responder(app_config=_app_config, adb=_adb)
   # 将策略开关注入到 responder 实例
   _responder._strategy_switches = _strategy_switches
 
@@ -599,14 +599,8 @@ def _api_start_internal(data):
             continue
           try:
             def _ocr_check_bottom(img):
-              import numpy as _np
-              _arr = _np.array(img)
-              _h = _arr.shape[0]
-              _crop = _arr[int(_h * 0.75):, :, :]
-              _reader = _responder._ensure_ocr()
-              _results = _reader.readtext(_crop)
-              _texts = [t[1].strip() for t in _results if t[2] > 0.3]
-              _all_text = ' '.join(_texts)
+              _results = _ocr_service.scan_region(img, y_start_ratio=0.75, conf_threshold=0.3)
+              _all_text = ' '.join([t[0] for t in _results])
               _live_keywords = ['聊一聊', '说点什么', '参与讨论', '写评论', '礼物', '分享', '购物车']
               return any(kw in _all_text for kw in _live_keywords)
 
