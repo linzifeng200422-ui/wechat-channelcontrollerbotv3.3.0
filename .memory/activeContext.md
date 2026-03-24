@@ -1,18 +1,19 @@
-# 当前状态
-v2.2.2 ADB 发送流 4 项缺口闭环修复已全部完成并通过验证。
+# 当前上下文 (Active Context)
 
-# 上次做了什么
-在 v2.2 基础上完成了 4 个核心改动：
-1. `adb_controller.py`：__init__ 中 IP 前缀判定后追加 getprop 深度指纹探测，复用 _EMULATOR_FINGERPRINTS 表
-2. `responder.py`：新增 CMD_ECHO_BURST_LIMIT=3 指令直通独立限流，连续3次后降级为普通消息
-3. `responder.py`：send_reply 中发送成功后 85% 概率调用 _try_click_suggestion() 点击官方推荐气泡
-4. `responder.py`：新增 _cleanup_emulator_residue() 方法，在模拟器发送失败/重试时 tap 屏幕上半区安全收起残留输入框
+## 当前状态
+- `core/listener.py` OCR 坐标探测逻辑已改造完成并 commit。
 
-# 下一步具体操作
-由用户在实际直播间中测试验证：设备判定、指令限流、气泡点击、模拟器残留清理
+## 上次执行
+- 新增 `_detect_danmu_region()` 方法：30 秒循环重试（每 3 秒一次，共 10 次），每次报告探测进度和失败原因
+- 彻底去掉 `.env DANMU_REGION` 降级逻辑
+- 新增 `_report()` 方法 + `on_status` 回调参数
+- 简化 `_scan_danmu()` 为只读缓存坐标
+- `start_listening()` 开头调用探测
+- `web/app.py` 补挂 `core.listener` 日志到 SocketIO
 
-# 关键技术决策
-- 深度指纹只在 IP 初判为真机时才执行（模拟器已确认则跳过），避免不必要的 ADB 调用
-- 气泡点击概率 85%（用户指定），点击前随机等待 2~5 秒模拟真人
-- 模拟器残留清理使用 tap(w//2, h*0.3) 而非 BACK，安全区域远离底部按钮
-- 指令限流冷却周期 15 秒，超时后自动重置计数
+## 下一步计划
+- 用户确认后进行实际设备测试
+
+## 关键技术决策
+- 30 秒全部探测失败后 raise RuntimeError 而不是静默降级
+- 探测日志同时通过 logger（推送到 UI）和 on_status 回调输出
