@@ -791,8 +791,17 @@ class Responder:
     if send_pos:
       self.adb.tap(send_pos[0], send_pos[1])
     else:
-      logger.error("🛑 致命拦截：输入内容后，未能通过 OCR 找到「发送/发表」按钮。")
-      return False
+      if hasattr(self.config, 'SEND_BTN_POS') and self.config.SEND_BTN_POS:
+        logger.warning("⚠️ 未能通过 OCR 找到「发送/发表」字样，回退使用配置坐标(%s)", self.config.SEND_BTN_POS)
+        try:
+          sx, sy = map(int, self.config.SEND_BTN_POS.split(','))
+          self.adb.tap(sx, sy)
+        except Exception as e:
+          logger.error("🛑 发送坐标配置格式错误: %s", e)
+          return False
+      else:
+        logger.error("🛑 致命拦截：输入内容后，未能通过 OCR 找到「发送/发表」按钮。")
+        return False
 
     # 步骤 4: 极速真实验证发送是否成功
     img_after_send = self.adb.screenshot()
