@@ -470,13 +470,6 @@ class Responder:
       crop_y = int(h * 0.5)
       cropped = arr[crop_y:, :, :]
 
-      scale_factor = 1.0
-        target_h = int(crop_h / scale_factor)
-        cropped_pil = _PILImage.fromarray(cropped)
-        cropped_pil = cropped_pil.resize((target_w, target_h), _PILImage.LANCZOS)
-        cropped = np.array(cropped_pil)
-        logger.debug("高分辨率缩放: %dx%d → %dx%d (scale=%.2f)", w, crop_h, target_w, target_h, scale_factor)
-
       results = reader.readtext(cropped)
       for (bbox, text, conf) in results:
         if conf < 0.3:
@@ -484,8 +477,8 @@ class Responder:
         if keyword in text.strip():
           xs = [p[0] for p in bbox]
           ys = [p[1] for p in bbox]
-          cx = int((min(xs) + max(xs)) / 2 * scale_factor)
-          cy = int((min(ys) + max(ys)) / 2 * scale_factor) + crop_y
+          cx = int((min(xs) + max(xs)) / 2)
+          cy = int((min(ys) + max(ys)) / 2) + crop_y
           logger.debug("OCR 定位 '%s' → (%d, %d) [裁剪区域]", keyword, cx, cy)
           # 缓存成功坐标，带时间戳实现 TTL 期限
           self._cached_pos[keyword] = {"pos": (cx, cy), "ts": time.time()}
