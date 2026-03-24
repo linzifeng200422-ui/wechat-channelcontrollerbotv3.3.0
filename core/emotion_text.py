@@ -16,7 +16,8 @@ class EmotionText(str):
   """带情绪标签的字符串子类，完全兼容 str 接口"""
 
   # 合法情绪枚举（SenseVoice 输出 + 默认值）
-  VALID_EMOTIONS = {"HAPPY", "SAD", "ANGRY", "NEUTRAL"}
+  # EMO_UNKNOWN = SenseVoice 对非语音/不确定内容的标签，等效 NEUTRAL
+  VALID_EMOTIONS = {"HAPPY", "SAD", "ANGRY", "NEUTRAL", "EMO_UNKNOWN"}
 
   def __new__(cls, text, emotion="NEUTRAL"):
     obj = str.__new__(cls, text)

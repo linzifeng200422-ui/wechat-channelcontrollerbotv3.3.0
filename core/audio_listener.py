@@ -261,8 +261,10 @@ class AudioListener:
             logger.warning("情绪采样线程：SenseVoice 加载失败，线程退出")
             return
 
-        # 情绪标签正则：匹配 <|HAPPY|>, <|SAD|>, <|ANGRY|>, <|NEUTRAL|>
-        _emo_pattern = re.compile(r'<\|(HAPPY|SAD|ANGRY|NEUTRAL)\|>')
+        # 情绪标签正则：匹配 <|HAPPY|>, <|SAD|>, <|ANGRY|>, <|NEUTRAL|>, <|EMO_UNKNOWN|>
+        _emo_pattern = re.compile(r'<\|(HAPPY|SAD|ANGRY|NEUTRAL|EMO_UNKNOWN)\|>')
+        # EMO_UNKNOWN 映射表（SenseVoice 对非语音/不确定内容输出 EMO_UNKNOWN）
+        _emo_map = {"EMO_UNKNOWN": "NEUTRAL"}
 
         while self.is_running:
             time.sleep(3)
@@ -294,7 +296,7 @@ class AudioListener:
                     raw_text = res[0].get("text", "")
                     match = _emo_pattern.search(raw_text)
                     if match:
-                        new_emotion = match.group(1)
+                        new_emotion = _emo_map.get(match.group(1), match.group(1))
                         if new_emotion != self._current_emotion:
                             logger.info("🎭 情绪变化: %s → %s", self._current_emotion, new_emotion)
                         self._current_emotion = new_emotion
