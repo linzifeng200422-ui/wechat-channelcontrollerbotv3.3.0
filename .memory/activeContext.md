@@ -1,17 +1,22 @@
-# 当前上下文 (Active Context)
+# 当前上下文 (Active Context) — v2.2.4
 
 ## 当前状态
-- 根据用户要求，已针对“未落地第 3 点”（音频流情绪识别 SER）完成了解决方案调研。
-- 结合 GitHub 业界开源实现以及本项目底层（FunASR / DashScope），输出了一套轻量级的情绪直通落地架构方案。
+- v2.2.4 情绪感知版已完成全部代码改动并通过语法检查和单元测试
+- 基于 v2.2.3 复制，新增 SenseVoice 情绪副通道 + VibeTracker 状态机 + LLM 温控双摄
 
 ## 上次做了什么
-- 针对 `responder.py` 的代码变迁做了一套极细改版复盘，并指出了高分屏下采样废除、上下文记忆无多轮抓取等未完全落地痛点。
-- 随后使用内置工具调研了 GitHub 关于 Speech Emotion Recognition（SER）+ LLM 的联动，确认了采用 `SenseVoiceSmall` 平替 `Paraformer` 来白嫖原生情感打标的技术路线。
+- 新建 `core/emotion_text.py`：str 子类，附加 .emotion 属性，完全向后兼容
+- 新建 `core/vibe_tracker.py`：时间衰减滑动窗口 + 情绪×阶段二次校准映射表
+- 修改 `core/audio_listener.py`：SenseVoice 副通道每 3 秒采样情绪，PCM 缓冲区同步，EmotionText 包装
+- 修改 `core/responder.py`：Prompt 注入具体情绪语气指令 + Temperature 动态映射 (0.62~0.82)
+- 修改 `main.py` + `web/app.py`：VibeTracker 单例创建、注入 Responder，前端 WebSocket 情绪推送
 
 ## 下一步具体操作
-- 等待用户确认对该【情绪提取方案】的接受程度。
-- 如果用户同意，可立刻编写实施代码，将 `AudioListener` 里的离线转录模型升级为支持情绪输出的模型。
+- 可选：接入真实 ADB 设备 + 直播间做 3 分钟集成测试
+- SenseVoice 模型首次下载约 900MB，需联网
+- 前端 index.html 可加情绪状态显示组件（已有 socketio emotion 事件推送）
 
-## 关键报错和技术决策备忘
-- 废弃挂载笨重的 Wav2vec2 方案，因为当前已有 `FunASR` 依赖。最优解是修改 `AutoModel` 的模型参数为 `SenseVoiceSmall`。
-- 如果云端走 DashScope 长连接推送，目前 DashScope `paraformer-realtime-v2` 暂未提供原生情绪 tag，所以可能需要建立并行的本地特征捕获流。
+## 关键技术决策备忘
+- 采用「云端文字 + 本地情绪双轨架构」：不动 DashScope 主 ASR，SenseVoice 仅用于情绪标签
+- EmotionText(str) 子类实现零侵入兼容：所有老 callback 签名不变
+- VibeTracker 60 秒无更新自动回退 NEUTRAL，防止过期情绪污染

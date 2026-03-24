@@ -12,7 +12,11 @@ from pathlib import Path
 import os
 import numpy as np
 
-from core.emotion_text import EmotionText
+try:
+    from core.emotion_text import EmotionText
+except ImportError:
+    # 兼容单文件直接运行（python core/audio_listener.py）
+    EmotionText = None
 
 
 # DashScope Paraformer 文件识别 API（通过 CF Worker 中转）
@@ -251,6 +255,12 @@ class AudioListener:
         只取情绪标签，不用它的文字（文字精度不如 Paraformer/DashScope）。
         """
         logger.info("情绪采样副通道线程已启动 (每3秒采样)")
+
+        # 懒加载 SenseVoice（在线程内部加载，避免阻塞主启动流程 30-60 秒）
+        if not self._init_sensevoice_model():
+            logger.warning("情绪采样线程：SenseVoice 加载失败，线程退出")
+            return
+
         # 情绪标签正则：匹配 <|HAPPY|>, <|SAD|>, <|ANGRY|>, <|NEUTRAL|>
         _emo_pattern = re.compile(r'<\|(HAPPY|SAD|ANGRY|NEUTRAL)\|>')
 
@@ -308,6 +318,11 @@ class AudioListener:
             try:
                 chunk = self.audio_queue.get(timeout=0.5)
                 buffer.append(chunk)
+                # 同时喂给情绪副通道缓冲区
+                with self._emotion_pcm_lock:
+                    self._emotion_pcm_buffer.append(chunk.copy())
+                    if len(self._emotion_pcm_buffer) > 50:
+                        self._emotion_pcm_buffer = self._emotion_pcm_buffer[-50:]
             except queue.Empty:
                 pass
 
@@ -338,7 +353,10 @@ class AudioListener:
                         if text:
                             logger.info("[FunASR识别]: %s", text)
                             if self.callback:
-                                self.callback(EmotionText(text, self._current_emotion))
+                                if EmotionText is not None:
+                                    self.callback(EmotionText(text, self._current_emotion))
+                                else:
+                                    self.callback(text)
                 except Exception as e:
                     logger.error("FunASR 推断出错: %s", e, exc_info=True)
 
@@ -414,9 +432,12 @@ class AudioListener:
                     if text and is_end:
                         logger.info("[Cloud ASR]: %s (情绪=%s)", text, asr_callback_ref._current_emotion)
                         if asr_callback_ref.callback:
-                            asr_callback_ref.callback(
-                                EmotionText(text, asr_callback_ref._current_emotion)
-                            )
+                            if EmotionText is not None:
+                                asr_callback_ref.callback(
+                                    EmotionText(text, asr_callback_ref._current_emotion)
+                                )
+                            else:
+                                asr_callback_ref.callback(text)
 
             def on_error(self, result):
                 # code=44 (NO_VALID_AUDIO_ERROR) 是静音时的正常行为，不计入错误
@@ -880,14 +901,11 @@ class AudioListener:
         self.process_thread.start()
 
         # ====== 启动 SenseVoice 情绪副通道 ======
-        # 独立线程懒加载 + 采样，加载失败不影响主 ASR 流程
-        if self._init_sensevoice_model():
-            self._emotion_thread = threading.Thread(
-                target=self._emotion_sampler_thread, daemon=True, name="Emotion-Sampler"
-            )
-            self._emotion_thread.start()
-        else:
-            logger.info("情绪副通道未启用，弹幕将以 NEUTRAL 情绪输出")
+        # 模型在线程内部懒加载（首次下载 ~900MB + 加载 30-60s），不阻塞主启动流程
+        self._emotion_thread = threading.Thread(
+            target=self._emotion_sampler_thread, daemon=True, name="Emotion-Sampler"
+        )
+        self._emotion_thread.start()
 
         if self.engine == "scrcpy":
             self._start_scrcpy_capture()
