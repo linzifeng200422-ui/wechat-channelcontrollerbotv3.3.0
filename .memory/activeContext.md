@@ -1,18 +1,17 @@
 # 当前上下文 (Active Context)
 
 ## 当前状态
-- 用户询问 `core/listener.py` 的小版本演进说明及现有的架构（脚手架）。
-- 已通过 git commit 与 `core/listener.py` 源码完成了回顾分析。
+- 已回复用户关于 `responder.py` 中 `ReplyGenerator`（现 `Responder`）模块的历次小迭代更新。
+- 已输出 `responder.py` 最新的完整重构与多层降级脚手架结构解析。
 
-## 上次执行
-- 执行过 `git log -p core/listener.py` 查找该文件的历史改动点。
-- 阅读了 `core/listener.py` 全部代码。
-- 创建了 `.memory` 文件夹为之后提供 context 跟踪状态。
+## 上次做了什么
+- 阅读了 `core/responder.py` 最新代码和 `git log` 定位具体重构内容。
+- 分析出真机/模拟器双轨逻辑拆分、OCR 发送验证、后台预热和并发锁等核心演进点。
 
-## 下一步计划
-- 回答用户关于 `listener.py` 小改动历史与包含全自动坐标演算的类的脚手架结构解析。
+## 下一步具体操作
+- 等待用户提出关于 `responder.py` 的下一步改进需求，或进行真机/模拟器效果实测反馈。
 
-## 关键技术决策 / 架构备忘
-- `listener.py` 已包含自适应分辨率弹幕区域抓取（通过 OCR “聊一聊” 倒推区域），以及 `ImageFile.LOAD_TRUNCATED_IMAGES` 异常避坑方案。
-- `DanmuListener` 内部采用 `OrderedDict` 控制 `self._seen_texts` 防止内存泄漏。
-- 依赖 `EasyOCR` 执行提取，具备指数退避重连机制。
+## 关键报错和技术决策备忘
+- 发现旧版识别准确度差主要是未引入屏幕高分辨率下采样降级处理导致的（已更新宽>800px 自动 resize 720px）。
+- 坚持保持 `_send_emulator` 物理机盲退防触发原则（零 BACK），`_send_physical` 三重 BACK 收键盘。
+- OCR 结合并发控制 `_send_lock` 并使用双重验证（Double-check Locking 原理）防止时间差导致重发。
