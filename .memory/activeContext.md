@@ -1,20 +1,21 @@
 # 视频号场控机器人 状态跟踪
 
 ## 当前状态
-- 项目主干线：v2.2（main 分支）
-- 精修1（发送逻辑真机/模拟器双轨拆分）已完成，`_do_send` 已拆为 `_send_physical` + `_send_emulator`
-- 精修2（音频静音断连容灾）已完成，code44 不计入失败计数，3秒静默重连
+- 项目主干线：v2.2
+- 四步精修全部完成，代码验证通过。
 
 ## 上次做了什么
-1. 确认精修1已存在：`core/responder.py` 第639行 `_do_send` 已为路由器，第663行 `_send_physical`、第743行 `_send_emulator` 双轨方法完整
-2. 执行精修2：修改 `core/audio_listener.py` 的 `_ASRCallback.on_error`，增加 `silence_disconnect` 标记
-3. 外层重连逻辑：code44 静音断连时等 3 秒后静默重连，`_cloud_failures` 计数器不递增
-4. 语法检查通过，已 commit: `精修2: 音频静音断连容灾，code44不计失败`
+1. 验证确认精修1-4全部已在代码中落地：
+   - 精修1: `core/responder.py` — `_do_send` 拆分为 `_send_physical` / `_send_emulator` 双轨路由
+   - 精修2: `core/audio_listener.py` — code44 静音断连不计失败，等3秒静默重连
+   - 精修3: `web/app.py` — 退出检测阈值提升至 ≥5 次
+   - 精修4: `core/adb_controller.py` — `_adb_lock` 并发锁保护 `screenshot()` 和 `tap()`
+2. 语法检查全部通过，已 commit。
 
 ## 下一步具体操作
-- 精修3：退出检测参数微调（`web/app.py`）——阈值已是5次，需确认关键词和间隔
-- 精修4：ADB 截图并发锁（`core/adb_controller.py`）
+- 可进行集成测试，验证多线程并发下 ADB 截图/点击的稳定性
+- 根据用户反馈继续迭代其他功能
 
 ## 关键报错和技术决策
-- code44 (NO_VALID_AUDIO_ERROR) 是阿里百炼在持续静音时的正常断开行为，不应触发 FunASR 降级
-- 新增 `silence_disconnect` 布尔标记区分静音断连和真实错误，外层重连逻辑据此决定是否递增失败计数
+- **锁粒度设计**: `_adb_lock` 只包裹 `self._run()` 调用那一行（ADB subprocess 执行），不锁 PIL 解码和坐标计算，最小化阻塞时间
+- **UIA2 不受锁影响**: `input_text()` 走 HTTP 请求（requests 库），不经过 ADB 管道，无需加锁
