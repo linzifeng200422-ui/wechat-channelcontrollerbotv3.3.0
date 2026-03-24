@@ -164,7 +164,7 @@ class Responder:
   CMD_ECHO_BURST_LIMIT = 3
   CMD_ECHO_COOLDOWN = 15  # 指令冷却周期（秒），超过此时间重置计数
 
-  def __init__(self, app_config: AppConfig = None, adb=None, ocr_reader=None):
+  def __init__(self, app_config: AppConfig = None, adb=None):
     if app_config is None:
         app_config = AppConfig.from_env()
     self.config = app_config
@@ -217,6 +217,7 @@ class Responder:
     # 连续发 N 条后冷却翻倍，空闲 15 分钟后重置
     self._consecutive_sends = 0
     self._last_consecutive_reset = time.time()
+
   def _get_llm_client(self):
     """延迟并动态实例化 OpenAI 客户端，当 API Key 改变时自动重建"""
     current_key = self.config.LLM_API_KEY
