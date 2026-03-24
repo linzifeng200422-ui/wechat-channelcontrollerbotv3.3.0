@@ -456,10 +456,18 @@ def _api_start_internal(data):
           'msg': f'零音频输入，触发挂机驻场话术: {reply}'
         })
       else:
-        context = " ".join(context_list)
+        # 将多个句子拼接成普通字符串，并尝试提取最后一个 EmotionText 的情绪
+        # 防止 str.strip() 和 join 丢失附加的 .emotion 属性
+        current_emo = getattr(context_list[-1], 'emotion', 'NEUTRAL') if context_list else 'NEUTRAL'
+        context = " ".join([str(c) for c in context_list])
+        
+        # 重新包装为 EmotionText 对象传入
+        from core.emotion_text import EmotionText
+        emo_msg = EmotionText(context, current_emo)
+
         reply = _responder.generate_reply(
-          username=_app_config.BOT_NICKNAME or "用户",
-          message=context,
+          username="主播",  # 必须写主播，千万不能传 BOT_NICKNAME，否则会被 Responder 过滤掉
+          message=emo_msg,
           sales_stage=stage,
         )
 
@@ -496,8 +504,13 @@ def _api_start_internal(data):
     })
 
     # 上下文记忆
-    if text.strip():
-      _recent_sentences.append(text.strip())
+    stripped_text = text.strip() if isinstance(text, str) else text
+    if stripped_text:
+      # 如果有 emotion 属性，也要继承过去，防止 strip() 后变成纯 str
+      if hasattr(text, 'emotion') and not hasattr(stripped_text, 'emotion'):
+        from core.emotion_text import EmotionText
+        stripped_text = EmotionText(stripped_text, text.emotion)
+      _recent_sentences.append(stripped_text)
       last_audio_time[0] = time.time()
       voice_alert_triggered[0] = False  # 收到声音，解警
 
