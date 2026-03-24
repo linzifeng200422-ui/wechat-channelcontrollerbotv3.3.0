@@ -674,7 +674,16 @@ class Responder:
     chat_keywords = ["聊一聊", "说点什么", "参与讨论", "写评论"]
     chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
     if not chat_pos:
-      logger.error("🛑 致命拦截：全自动 OCR 未在当前屏幕上找到「聊一聊/说点什么」等互动按钮。")
+      # 底部 UI 可能被自动隐藏（微信直播间不操作一段时间后会收起弹幕栏）
+      # 点击屏幕中央唤醒 UI，等 1.5s 后重试 OCR
+      logger.info("🔄 底部互动栏未找到，点击屏幕中央唤醒 UI 后重试...")
+      h, w = img_before.size[1], img_before.size[0]
+      self.adb.tap(w // 2, h // 2)
+      time.sleep(1.5)
+      img_before = self.adb.screenshot()
+      chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
+    if not chat_pos:
+      logger.error("🛑 致命拦截：唤醒重试后仍未找到「聊一聊/说点什么」等互动按钮。")
       logger.error("👉 原因 1：手机可能已锁屏，或按错退出了视频号直播间。")
       logger.error("👉 原因 2：界面被其他弹窗遮挡。为了安全，已放弃本次盲目点击。")
       return False
