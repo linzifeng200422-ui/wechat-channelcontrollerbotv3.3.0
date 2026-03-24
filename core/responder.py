@@ -464,11 +464,19 @@ class Responder:
       crop_y = int(h * 0.5)
       cropped = arr[crop_y:, :, :]
 
-      # 高分辨率缩放逻辑已被移除：
-      # 因为实测发现 1440px 强制降级到 720px 会导致「聊一聊」等按钮文字变得过于模糊
-      # 从而被错认为两个「聊」字，反而干扰定位识别。
-      # 因此在此方法中保持原生分辨率进行识别。
+      # 高分辨率缩放：超过 800px 宽时缩到 720px，EasyOCR 对小字识别率大幅提升
+      # 坐标会在后面按 scale_factor 换算回原始分辨率
       scale_factor = 1.0
+      if w > 800:
+        from PIL import Image as _PILImage
+        target_w = 720
+        scale_factor = w / target_w
+        crop_h = cropped.shape[0]
+        target_h = int(crop_h / scale_factor)
+        cropped_pil = _PILImage.fromarray(cropped)
+        cropped_pil = cropped_pil.resize((target_w, target_h), _PILImage.LANCZOS)
+        cropped = np.array(cropped_pil)
+        logger.debug("高分辨率缩放: %dx%d → %dx%d (scale=%.2f)", w, crop_h, target_w, target_h, scale_factor)
 
       results = reader.readtext(cropped)
       for (bbox, text, conf) in results:
@@ -533,7 +541,16 @@ class Responder:
       crop_y_end = int(h * 0.9)
       cropped = arr[crop_y_start:crop_y_end, :, :]
 
-      # 下采样逻辑已取消：实测在 1440px 实机上下采样反而导致文本模糊，OCR错字甚至漏字。
+      # 高分辨率缩放：与 _find_button_pos 同策略，提升 OCR 识别率
+      if w > 800:
+        from PIL import Image as _PILImage
+        target_w = 720
+        crop_h = cropped.shape[0]
+        target_h = int(crop_h * target_w / w)
+        cropped_pil = _PILImage.fromarray(cropped)
+        cropped_pil = cropped_pil.resize((target_w, target_h), _PILImage.LANCZOS)
+        cropped = np.array(cropped_pil)
+
       results = reader.readtext(cropped)
 
       for (bbox, text, conf) in results:
@@ -743,17 +760,8 @@ class Responder:
     if send_pos:
       self.adb.tap(send_pos[0], send_pos[1])
     else:
-      if hasattr(self.config, 'SEND_BTN_POS') and self.config.SEND_BTN_POS:
-        logger.warning("⚠️ 未能通过 OCR 找到「发送/发表」字样，回退使用配置坐标(%s)", self.config.SEND_BTN_POS)
-        try:
-          sx, sy = map(int, self.config.SEND_BTN_POS.split(','))
-          self.adb.tap(sx, sy)
-        except Exception as e:
-          logger.error("🛑 发送坐标配置格式错误: %s", e)
-          return False
-      else:
-        logger.error("🛑 致命拦截：输入内容后，未能通过 OCR 找到「发送/发表」按钮。")
-        return False
+      logger.error("🛑 致命拦截：输入内容后，未能通过 OCR 找到「发送/发表」按钮。")
+      return False
 
     # 步骤 5: 极速真实验证发送是否成功
     img_after_send = self.adb.screenshot()
@@ -791,17 +799,8 @@ class Responder:
     if send_pos:
       self.adb.tap(send_pos[0], send_pos[1])
     else:
-      if hasattr(self.config, 'SEND_BTN_POS') and self.config.SEND_BTN_POS:
-        logger.warning("⚠️ 未能通过 OCR 找到「发送/发表」字样，回退使用配置坐标(%s)", self.config.SEND_BTN_POS)
-        try:
-          sx, sy = map(int, self.config.SEND_BTN_POS.split(','))
-          self.adb.tap(sx, sy)
-        except Exception as e:
-          logger.error("🛑 发送坐标配置格式错误: %s", e)
-          return False
-      else:
-        logger.error("🛑 致命拦截：输入内容后，未能通过 OCR 找到「发送/发表」按钮。")
-        return False
+      logger.error("🛑 致命拦截：输入内容后，未能通过 OCR 找到「发送/发表」按钮。")
+      return False
 
     # 步骤 4: 极速真实验证发送是否成功
     img_after_send = self.adb.screenshot()
