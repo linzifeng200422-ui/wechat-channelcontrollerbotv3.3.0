@@ -41,18 +41,10 @@ class AudioListener:
     """
 
     def __init__(self, device_name: str = "BlackHole", sample_rate: int = 16000,
-                 chunk_size: list = None, force_engine: str = None,
-                 device_serial: str = None, asr_engine: str = "cloud",
+                 chunk_size: "list | None" = None, force_engine: "str | None" = None,
+                 device_serial: "str | None" = None, asr_engine: str = "cloud",
                  app_config=None):
-        """
-        :param device_name: (仅 sounddevice 引擎有效) 期望监听的音频设备名称关键字
-        :param sample_rate: FunASR 工作需要的采样率，默认为 16000
-        :param chunk_size: Streaming 的块配置
-        :param force_engine: 强制使用某个引擎 ("scrcpy"/"sounddevice"/"sck")，不传则自动选择
-        :param device_serial: ADB 设备地址（如 127.0.0.1:16384），scrcpy 引擎用；不传则自动检测
-        :param asr_engine: ASR 引擎选择: "cloud"(阿里百炼API) / "local"(本地FunASR)
-        :param app_config: AppConfig 实例（获取 API 配置）
-        """
+        from typing import Any
         self.device_name = device_name
         self.sample_rate = sample_rate
         self.chunk_size = chunk_size if chunk_size is not None else [5, 10, 5]
@@ -62,22 +54,26 @@ class AudioListener:
         self.asr_engine = asr_engine
         self.app_config = app_config
 
-        self.audio_queue = queue.Queue()
-        self.model = None
+        self.audio_queue: Any = queue.Queue()
+        self.model: Any = None
 
         # 线程与进程句柄
-        self.process_thread = None
-        self.capture_thread = None
-        self.scrcpy_proc = None
-        self.stream = None
-        self.callback = None
+        self.process_thread: Any = None
+        self.capture_thread: Any = None
+        self.scrcpy_proc: Any = None
+        self.stream: Any = None
+        self.callback: Any = None
+        self._wasapi_recorder: Any = None
+        self._sck_restart_delay: int = 1
+        self._scrcpy_restart_delay: int = 1
+        self._rms_ticker: int = 0
 
         # ====== SenseVoice 情绪副通道 ======
-        self._sensevoice_model = None
-        self._emotion_pcm_buffer = []
-        self._emotion_pcm_lock = threading.Lock()
-        self._current_emotion = "NEUTRAL"
-        self._emotion_thread = None
+        self._sensevoice_model: Any = None
+        self._emotion_pcm_buffer: list = []
+        self._emotion_pcm_lock: Any = threading.Lock()
+        self._current_emotion: str = "NEUTRAL"
+        self._emotion_thread: Any = None
 
         self.engine = self._determine_engine(force_engine)
 
@@ -624,6 +620,7 @@ class AudioListener:
                     time.sleep(2)
                     continue
 
+                residue = b""
                 logger.info("Scrcpy WAV header 已跳过，开始流式读取 PCM 数据...")
 
                 while self.is_running and self.scrcpy_proc.poll() is None:
@@ -632,10 +629,14 @@ class AudioListener:
                         if not raw_data:
                             break
 
+                        raw_data = residue + raw_data
                         # 1. 字节流 -> int16 double channel
                         safe_len = (len(raw_data) // 4) * 4
                         if safe_len == 0:
+                            residue = raw_data
                             continue
+                        
+                        residue = raw_data[safe_len:]
                         pcm_array = np.frombuffer(raw_data[:safe_len], dtype=np.int16).reshape(-1, 2)
 
                         # 2. 双声道合并为单声道（平均）
@@ -801,16 +802,22 @@ class AudioListener:
                         time.sleep(2)
                         continue
 
+                residue = b""
                 # 内层循环：持续读取管道数据
                 while self.is_running and self.scrcpy_proc.poll() is None:
                     try:
                         raw_data = self.scrcpy_proc.stdout.read(CHUNK)
                         if not raw_data:
                             break
+                        
+                        raw_data = residue + raw_data
                         # 1. 字节流 → int16 双声道
                         safe_len = (len(raw_data) // 4) * 4
                         if safe_len == 0:
+                            residue = raw_data
                             continue
+                        
+                        residue = raw_data[safe_len:]
                         pcm_array = np.frombuffer(raw_data[:safe_len], dtype=np.int16).reshape(-1, 2)
                         # 2. 双声道 → 单声道
                         mono = pcm_array.mean(axis=1)

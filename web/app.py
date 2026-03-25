@@ -43,7 +43,7 @@ else:
     app = Flask(__name__)
 
 app.config['SECRET_KEY'] = 'wxchannel-bot-secret'
-socketio = SocketIO(app, cors_allowed_origins="*")
+socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
 
 # ==================== 全局状态 ====================
 _app_config = AppConfig.from_env()
@@ -409,8 +409,8 @@ def _api_start_internal(data):
 
   _sales_strategy.on_stage_change = handle_stage_change
 
-  _sending_in_progress = [False]  # 防止多线程并发生成同样的回复
-  _sending_lock = [False]  # 发送期间为 True，退出检测会跳过，避免 tap/OCR 竞争
+  _sending_in_progress = threading.Event()  # 防止多线程并发生成同样的回复
+  _sending_lock = threading.Event()  # 发送期间 set，退出检测会跳过，避免 tap/OCR 竞争
 
   def try_send_reply(stage, context_list):
     """后台线程：生成并发送一条弹幕"""
@@ -418,9 +418,9 @@ def _api_start_internal(data):
     if not _bot_running:
       return
     # 有线程正在发送中，跳过本轮，防止并发生成同样的回复
-    if _sending_in_progress[0]:
+    if _sending_in_progress.is_set():
       return
-    _sending_in_progress[0] = True
+    _sending_in_progress.set()
     try:
       if not context_list:
         # ASR 回调可能只是比兜底计时晚了零点几秒，先等 3 秒给 ASR 一个追赶机会
@@ -473,7 +473,7 @@ def _api_start_internal(data):
 
       if not reply or not _bot_running:
         return
-      _sending_lock[0] = True  # 上锁：暂停退出检测的 tap/OCR，防止干扰发送流程
+      _sending_lock.set()  # 上锁：暂停退出检测的 tap/OCR，防止干扰发送流程
       result = _responder.send_reply(reply, sales_stage=stage)
       if result:
         # 发送成功后只保留最新 1 条，防止旧内容主导 LLM 反复生成同款回复
@@ -487,8 +487,8 @@ def _api_start_internal(data):
           'stage': stage,
         })
     finally:
-      _sending_lock[0] = False  # 解锁：恢复退出检测
-      _sending_in_progress[0] = False
+      _sending_lock.clear()  # 解锁：恢复退出检测
+      _sending_in_progress.clear()
 
   def handle_audio(text):
     """ASR 回调：识别到主播说的话"""
@@ -550,15 +550,19 @@ def _api_start_internal(data):
         import subprocess as _sp
         _scrcpy_cmd = [
           "scrcpy", "-s", _adb.device,
-          "--no-video",              # 不要视频画面
-          "--audio-source=output",   # 抓手机内部音频输出（直播声音）
-          "--audio-codec=raw",       # 强制 PCM 的 RAW 编码，消除手机与 Mac 上的编解码初始化延迟（约省 1.5 秒）以及缓冲延迟
+          "--audio-source=output",   # 恢复至 v2.0 的神来之笔：内部 output 路由，手机物理静音，推给 Mac 发声
+          "--audio-buffer=50",       # 增加音频缓冲，防止爆音和丢包断流
         ]
         try:
-          scrcpy_proc = _sp.Popen(_scrcpy_cmd, stdout=_sp.DEVNULL, stderr=_sp.PIPE)
+          # 【致命 Bug 修复】：必须将 stdout 和 stderr 都定向到 DEVNULL！
+          # 增加 start_new_session=True 将 scrcpy 剥离出当前 Python 进程组，
+          # 防止 SystemAudioDump (ScreenCaptureKit) 因同组原因静默过滤掉它的声音。
+          scrcpy_proc = _sp.Popen(_scrcpy_cmd, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL, start_new_session=True)
           global _scrcpy_proc
           _scrcpy_proc = scrcpy_proc
           logging.getLogger('__main__').info("scrcpy 音频转发已启动 (RAW 零延迟, PID=%d) → 手机音频将通过 Mac 系统路由", scrcpy_proc.pid)
+          import time as _t
+          _t.sleep(2)  # 等 scrcpy server 在手机端启动完成，否则 SCK 抓不到声音
         except Exception as e:
           logging.getLogger('__main__').warning("scrcpy 启动失败: %s，ASR 可能无法工作", e)
 
@@ -622,7 +626,7 @@ def _api_start_internal(data):
         if now - run_bot._exit_check_time >= 10 and _adb:
           run_bot._exit_check_time = now
           # 发送进行中时跳过退出检测，避免 tap/OCR 竞争导致互相干扰
-          if _sending_lock[0]:
+          if _sending_lock.is_set():
             continue
           try:
             def _ocr_check_bottom(img):
@@ -716,10 +720,15 @@ def _api_stop_internal():
   if _scrcpy_proc:
     try:
       _scrcpy_proc.terminate()
+      _scrcpy_proc.kill()
       _scrcpy_proc = None
       logging.getLogger('__main__').info("scrcpy 音频转发进程已停止")
     except Exception:
       pass
+
+  import os
+  os.system("killall -9 scrcpy SystemAudioDump 2>/dev/null")
+  logging.getLogger('__main__').info("已执行底层清理，查杀残留进程")
   socketio.emit('status', {'running': False})
 
 

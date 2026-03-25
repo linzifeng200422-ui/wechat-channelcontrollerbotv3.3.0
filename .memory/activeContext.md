@@ -1,22 +1,17 @@
 # 当前上下文 (Active Context) — v2.2.4
 
 ## 当前状态
-- v2.2.4 情绪感知版已完成全部代码改动并通过语法检查和单元测试
-- 基于 v2.2.3 复制，新增 SenseVoice 情绪副通道 + VibeTracker 状态机 + LLM 温控双摄
+- 已修复 v2.2.4 物理真机场景下后端 170% CPU 吃满导致 WebSocket 瞬间断开的严重 Bug。
 
 ## 上次做了什么
-- 新建 `core/emotion_text.py`：str 子类，附加 .emotion 属性，完全向后兼容
-- 新建 `core/vibe_tracker.py`：时间衰减滑动窗口 + 情绪×阶段二次校准映射表
-- 修改 `core/audio_listener.py`：SenseVoice 副通道每 3 秒采样情绪，PCM 缓冲区同步，EmotionText 包装
-- 修改 `core/responder.py`：Prompt 注入具体情绪语气指令 + Temperature 动态映射 (0.62~0.82)
-- 修改 `main.py` + `web/app.py`：VibeTracker 单例创建、注入 Responder，前端 WebSocket 情绪推送
+- 发现 2.2.4 崩溃元凶：`AudioListener` 中读取 `scrcpy` 及 `SystemAudioDump` 音频流时，若遇到非 4 字节整数倍的微小数据碎片，会不断 `continue` 放弃读取但不阻塞，导致单核 CPU 瞬间 170% 爆满卡死。
+- 修改 `core/audio_listener.py`：加入 `residue` 缓存合并机制排除了该死锁。
+- 修改 `web/app.py`：为 SocketIO 增加 `async_mode="threading"`，防止未来可能被安装的 eventlet 与原生子进程引发管锁死。
 
 ## 下一步具体操作
-- 可选：接入真实 ADB 设备 + 直播间做 3 分钟集成测试
-- SenseVoice 模型首次下载约 900MB，需联网
-- 前端 index.html 可加情绪状态显示组件（已有 socketio emotion 事件推送）
+- 等待在物理真机 + 真实直播间进行完整系统 3-5 分钟的长运测试。
+- 如日志和 WebSocket 稳定，即意味着 2.2.4/2.2.5 可以彻底合入生产主干。
 
 ## 关键技术决策备忘
-- 采用「云端文字 + 本地情绪双轨架构」：不动 DashScope 主 ASR，SenseVoice 仅用于情绪标签
-- EmotionText(str) 子类实现零侵入兼容：所有老 callback 签名不变
-- VibeTracker 60 秒无更新自动回退 NEUTRAL，防止过期情绪污染
+- 必须严格管控音频 PCM 字节对齐，绝不允许简单丢弃引发管道光转死循环。
+- Web 框架多线程模式必须与 SocketIO 的 threading_mode 严格绑定匹配。
