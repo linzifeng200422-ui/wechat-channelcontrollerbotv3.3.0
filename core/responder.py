@@ -18,15 +18,18 @@ import random
 import time
 import threading
 import re
+import subprocess
 from collections import deque
 from datetime import date
 
 import numpy as np
+import cv2
 from openai import OpenAI
 
 from config.settings import AppConfig
 from core.adb_controller import ADBController
 from core.ocr_service import OCRService
+from core.cv_service import CVService
 from utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -204,6 +207,10 @@ class Responder:
     self._cached_pos: dict[str, dict] = {}
     # UIA2 盲区标记：微信直播间的 UI 树是空的，首次确认后直接跳过 UIA2 省 3-5s
     self._uia2_blind = False
+
+    # 【新增】永久预热坐标：记录每一次首通 OCR 获取的关键系统坐标，供 OCR 未找到时极速盲点。
+    self._permanent_fallback: dict[str, tuple] = {}
+    self._cv_service = CVService.get_instance()
 
     # LLM 客户端对象与当前缓存的 Key
     self._client = None
@@ -478,23 +485,22 @@ class Responder:
 
   def _find_button_cached_or_ocr(self, keywords: list, img=None) -> tuple | None:
     """
-    三级加速定位：缓存坐标（TTL 5min）→ 局部 OCR → None
-    绝大多数时候直接命中缓存（0ms），只有首次或 TTL 到期时才跑 OCR
+    三级加速定位：缓存坐标（TTL 5min）→ 局部 OCR → 永久兜底 _permanent_fallback (2.2.8)
     """
     _CACHE_TTL = 300  # 5分钟失效，防止直播间切换场景后老坐标漂移
     now = time.time()
 
-    # 第一级：缓存命中（瞬间返回）
+    # 第一级：检查短期 TTL 缓存
     for kw in keywords:
       if kw in self._cached_pos:
         entry = self._cached_pos[kw]
-        if now - entry["ts"] < _CACHE_TTL:
-          pos = entry["pos"]
-          logger.debug("缓存命中 '%s' → (%d, %d) [TTL剩余: %.0fs]", kw, pos[0], pos[1], _CACHE_TTL - (now - entry["ts"]))
-          return pos
+        if now - entry.get("ts", 0) < _CACHE_TTL:
+          pos = entry.get("pos")
+          if isinstance(pos, tuple):
+            return pos
         else:
-          logger.debug("缓存过期 '%s'，重新 OCR", kw)
-          del self._cached_pos[kw]
+          logger.debug("缓存过期 '%s'，进入 OCR 捕捉环节", kw)
+          self._cached_pos.pop(kw, None)
 
     # 第二级：局部 OCR（只扫底部 1/3）
     if img is None:
@@ -502,119 +508,56 @@ class Responder:
     for kw in keywords:
       pos = self._find_button_pos(img, kw)
       if pos:
+        # OCR 命中！极其珍贵，永久保留。
+        self._permanent_fallback[kw] = pos
+        return pos
+
+    # 第三级：OCR卡顿、长弹幕遮挡屏幕？直接盲投出终极保险：使用历史中预热获取过的锚点坐标！
+    for kw in keywords:
+      if kw in self._permanent_fallback:
+        pos = self._permanent_fallback[kw]
+        logger.warning("🛡️ 触发 OCR 盲区绝地兜底！提取到 [%s] 的极早期永久保存坐标: (%d, %d)", kw, pos[0], pos[1])
         return pos
 
     return None
 
-  def _verify_sent_text(self, img, target_text: str) -> bool:
+  def _verify_sent_text(self, img_before, img_after) -> bool:
     """
-    真实文本验证：在屏幕中下部扫描弹幕列表，确认发送的文本已上屏。
-    支持短暂重试：首次截图未命中时，间隔 0.3s 再截一次重试，
-    防止万人直播间弹幕滚动极快导致自己的消息被刷走。
+    真实验证 2.2.8：完全集成自 CVService 引擎的双图颜色跳变核对模型。
+    只要在点击发送后，CV 雷达能在中下部扫到唯一的“微信徽章绿”区域爆发（含有 15~150 px 纯绿面积块跳变），
+    无视任何繁杂的文本表情，绝对证实发送成功。
     """
-    def _ocr_match_once(scan_img) -> bool:
-      """对单张截图执行一次 OCR 匹配（调用全局服务，扫描中下部 40%~90%）"""
-      if scan_img is None:
-        return False
-        
-      results = self._ocr_service.scan_region(
-          scan_img, 
-          y_start_ratio=0.4, 
-          y_end_ratio=0.9, 
-          conf_threshold=0.3
-      )
+    logger.debug("📸 发送后切入 CVService 进行双图差分比对...")
+    success = self._cv_service.verify_sent_diff(img_before, img_after)
+    if success:
+      logger.info("✅ 真实微标点扫描通过：CVService 探测到了特有绿色块跳变上屏。")
+      return True
 
-      for (text, conf, cx, cy, bbox) in results:
-        clean_t = clean(text)
-        # 匹配优先级1: 包含"我"且包含目标内容
-        if "我" in clean_t and clean_target in clean_t:
-          logger.info("✅ 真实验证：识别到带有「我」字的弹幕成功上屏 (识别原文: %s)", text)
-          return True
-        # 匹配优先级2: 包含配置的昵称且包含目标内容
-        if clean_nick and clean_nick in clean_t and clean_target in clean_t:
-          logger.info("✅ 真实验证：识别到带有配置昵称的弹幕成功上屏 (识别原文: %s)", text)
-          return True
-        # 匹配优先级3: 长文本包含匹配
-        if len(clean_target) > 2 and clean_target in clean_t:
-          logger.info("✅ 真实验证：长文本高度吻合成功上屏 (识别原文: %s)", text)
-          return True
-        # 匹配优先级4: 短文本精确匹配
-        if len(clean_target) <= 2 and clean_target == clean_t:
-          logger.info("✅ 真实验证：短文本精确独立吻合成功上屏 (识别原文: %s)", text)
-          return True
-      return False
+    # 兜底：如果弹幕滚得太快，隔 0.3s 二次探测
+    time.sleep(0.3)
+    img_retry = self.adb.screenshot()
+    success2 = self._cv_service.verify_sent_diff(img_before, img_retry)
+    if success2:
+      logger.info("✅ 真实微标点扫描通过：CVService 探测到了特有绿色块跳变上屏（重试探测）。")
+      return True
 
-    try:
-      clean = lambda t: re.sub(r'[^\w\u4e00-\u9fa5]', '', t)
-      clean_target = clean(target_text)
-      if not clean_target:
-        return True  # 全是标点符号等视为放行
-      bot_nickname = getattr(self.config, 'BOT_NICKNAME', '')
-      clean_nick = clean(bot_nickname) if bot_nickname else ''
-
-      # 第一次：用调用方传入的截图
-      if _ocr_match_once(img):
-        return True
-
-      # 第二次：间隔 0.3s 重新截图再试一次（弹幕可能还在滚动中）
-      time.sleep(0.3)
-      img_retry = self.adb.screenshot()
-      if _ocr_match_once(img_retry):
-        return True
-
-      logger.warning("⚠️ OCR 回查（含重试）未在屏幕中捕捉到: '%s'", target_text)
-      return False
-    except Exception as e:
-      logger.error("OCR 验证异常: %s", e)
-      return False
+    logger.warning("⚠️ CV 双图差分判定失败：未在跳变区域追踪到专属绿色标记特征！")
+    return False
 
 
   def _try_click_suggestion(self) -> bool:
-    """
-    扫描直播间底部的推荐弹幕气泡并随机点击一个。
-    
-    微信视频号直播间在弹幕区域上方会展示 2~4 个推荐弹幕气泡（如 "来了" "好看" "666"），
-    点击后直接发送（不需要再手工输入+点发送按钮），行为非常像真人。
-    
-    实现方式：截图 → OCR 扫描底部 1/2 区域 → 寻找多个短文本候选 → 随机点击一个
-    """
+    """全面接管自底层视觉库：扫描直播间底部的推荐弹幕气泡并点击。"""
     try:
-      img = self.adb.screenshot()
-      if img is None:
-        return False
-      
-      # 推荐气泡一般出现在屏幕底部 1/2 区域、弹幕列表的下方
-      results = self._ocr_service.scan_region(img, y_start_ratio=0.5, conf_threshold=0.5)
-      
-      # 寻找气泡候选：短文本（2~8字）、排除已知按钮文字
-      excluded = {"聊一聊", "说点什么", "参与讨论", "写评论", "发送", "发表", "关注", "分享", "礼物"}
-      candidates = []
-      for (text, conf, cx, cy, bbox) in results:
-        text_clean = text.strip()
-        if len(text_clean) < 1 or len(text_clean) > 8:
-          continue
-        if text_clean in excluded:
-          continue
-        candidates.append((text_clean, cx, cy, conf))
-      
-      if not candidates:
-        logger.debug("未找到推荐弹幕气泡")
-        return False
-      
-      # 随机选一个气泡点击
-      chosen = random.choice(candidates)
-      text, cx, cy, conf = chosen
-      logger.info("🫧 点击推荐弹幕气泡: '%s' → (%d, %d) [置信度: %.2f]", text, cx, cy, conf)
-      self.adb.tap(cx, cy)
-      
-      # 记录到发送历史（供去重用）
-      self._sent_history.append(text)
-      
-      # 等待发送动画
-      time.sleep(1.0)
-      return True
+      pil_img = self.adb.screenshot()
+      pos = self._cv_service.find_quick_reply_bubble(pil_img)
+      if pos:
+        logger.info("🫧 精准击杀推荐气泡！ -> 坐标 (%d, %d)", pos[0], pos[1])
+        self.adb.tap(pos[0], pos[1])
+        time.sleep(1.0)
+        return True
+      return False
     except Exception as e:
-      logger.debug("推荐气泡点击失败: %s", e)
+      logger.debug("气泡 CV 异常: %s", e)
       return False
 
   def _do_send(self, reply_text: str) -> bool:
@@ -721,8 +664,8 @@ class Responder:
 
     # 步骤 5: 极速真实验证发送是否成功
     img_after_send = self.adb.screenshot()
-    if not self._verify_sent_text(img_after_send, reply_text):
-      logger.warning("⚠️ 发送验证失败：OCR 未在屏幕上捕捉到目标文本（%s）。", reply_text[:10])
+    if not self._verify_sent_text(img_with_input, img_after_send):
+      logger.warning("⚠️ CV 双核对差分未检测到绿标跳变，发送可能失败。")
       return False
 
     # 【第3道 BACK】发送后防御性收起残留键盘/输入框
@@ -776,8 +719,8 @@ class Responder:
 
     # 步骤 4: 极速真实验证发送是否成功
     img_after_send = self.adb.screenshot()
-    if not self._verify_sent_text(img_after_send, reply_text):
-      logger.warning("⚠️ 发送验证失败：OCR 未在屏幕上捕捉到目标文本（%s）。", reply_text[:10])
+    if not self._verify_sent_text(img_with_input, img_after_send):
+      logger.warning("⚠️ 模拟器 CV 双核对差分未检测到绿标跳变，发送可能失败。")
       self._cleanup_emulator_residue()
       return False
 

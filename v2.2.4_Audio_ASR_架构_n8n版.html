@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>视频号场控机器人 v2.2.4 - 音频采集合与ASR架构</title>
+    <script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background-color: #fafafa; margin: 0; padding: 20px; display: flex; flex-direction: column; align-items: center; }
+        .header { text-align: center; margin-bottom: 20px; }
+        .header h1 { color: #333; font-size: 28px; margin-bottom: 8px; }
+        .header p { color: #666; font-size: 15px; max-width: 800px; line-height: 1.6; }
+        .mermaid-container { background-color: #fff; padding: 40px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); width: 100%; max-width: 1100px; overflow-x: auto; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>🐸 视频号场控机器人 v2.2.4 - 小青蛙音频与ASR打通架构</h1>
+        <p>此流程图展示了从 <b>Scrcpy (小青蛙)</b> 底层截取安卓设备物理/虚拟音频PCM流，如何经过预处理，最终交由 <b>DashScope(云端)</b> 或 <b>FunASR(本地)</b> 进行语音识别并耦合 <b>SenseVoice情绪分析</b> 的全链路架构 (n8n工作流风格)。</p>
+    </div>
+
+    <div class="mermaid-container">
+        <div class="mermaid">
+        graph TD
+            classDef trigger fill:#ff6d5b,stroke:#e55a4b,stroke-width:2px,color:#fff,rx:8,ry:8;
+            classDef scrcpy_node fill:#20d3b6,stroke:#1bb39a,stroke-width:2px,color:#fff,rx:8,ry:8;
+            classDef process_node fill:#11a0d9,stroke:#0f8bbd,stroke-width:2px,color:#fff,rx:8,ry:8;
+            classDef queue_node fill:#f39c12,stroke:#d68910,stroke-width:2px,color:#fff,rx:8,ry:8;
+            classDef cloud_asr fill:#8e44ad,stroke:#732d91,stroke-width:2px,color:#fff,rx:8,ry:8;
+            classDef local_asr fill:#ff6d5b,stroke:#e55a4b,stroke-width:2px,color:#fff,rx:8,ry:8;
+
+            StartBtn((启动监听<br>start_listening)):::trigger
+            
+            %% 1. 数据源抓取
+            StartBtn --> DetectEnv{环境检测策略<br>_determine_engine}:::process_node
+            DetectEnv -->|实体手机 + Mac| RunScrcpy[1. 外部唤拉小青蛙<br>scrcpy -s {serial} <br>--no-video --audio-codec=raw <br>--record=- --record-format=wav]:::scrcpy_node
+            RunScrcpy -.->|管道持续读流| PipeRead[Capture Thread<br>每次读取 19200 bytes 空域数据]:::scrcpy_node
+            
+            %% 2. 预处理
+            PipeRead --> WaveClean[跳过前44字符WAV头<br>防止爆音/底噪残留]:::process_node
+            WaveClean --> ConvertPCMD[Int16 双声道 PCM 构建]:::process_node
+            ConvertPCMD --> Mono[取平均合并为单声道]:::process_node
+            Mono --> Resample[降采样<br>48kHz -> 16kHz]:::process_node
+            Resample --> Normalize[归一化 Float32<br>值域 -1.0 ~ 1.0]:::process_node
+            Normalize --> AudioQueue[(核心跨线程数据队列<br>audio_queue)]:::queue_node
+
+            %% 3.1 情绪副通道
+            AudioQueue -.-> |同步复制 PCM| EmotionThread[每3秒定点重采样推断<br>提取 50个chunk 数据]:::local_asr
+            EmotionThread --> SenseVoice[本地 iic/SenseVoiceSmall<br>推断提取标签: HAPPY/SAD/ANGRY...]:::local_asr
+            SenseVoice --> EmotionState((全局_current_emotion状态器)):::queue_node
+
+            %% 3.2 云端实时推理 (主通道)
+            AudioQueue --> MainInferThread[Cloud Thread<br>0.5s阻塞高速读取]:::cloud_asr
+            MainInferThread --> ConvertBack[还原成 Int16 bytes<br>实时推送 WebSocket 音频帧]:::cloud_asr
+            ConvertBack --> DashScope[DashScope 云端<br>paraformer-realtime-v2]:::cloud_asr
+            
+            %% 异常与兜底
+            DashScope --> |静音 (code 44)| SleepWait[强制静默 3秒<br>重置 WebSocket 阻止内存泄露]:::process_node
+            DashScope --> |连续5次异常/断网重连失败| LocalEngine[FunASR Thread 兜底<br>本地离线批次模式]:::local_asr
+            
+            %% 结果整合
+            DashScope --> |返回 on_event<br>is_sentence_end=True| CombineResult{拼接识别结果文本<br>与 EmotionState}:::process_node
+            LocalEngine --> |3s 集中识别返回| CombineResult
+            
+            CombineResult --> FinalCallback([触发上层业务回调<br>callback: EmotionText包含文本与情绪]):::trigger
+        </div>
+    </div>
+
+    <script>
+        mermaid.initialize({
+            startOnLoad: true,
+            theme: 'base',
+            themeVariables: { fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif' },
+            flowchart: { curve: 'basis', nodeSpacing: 50, rankSpacing: 60 }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,62 @@
+graph TD
+    classDef trigger fill:#ff6d5b,stroke:#e55a4b,stroke-width:2px,color:#fff,rx:8,ry:8;
+    classDef scrcpy_node fill:#20d3b6,stroke:#1bb39a,stroke-width:2px,color:#fff,rx:8,ry:8;
+    classDef process_node fill:#11a0d9,stroke:#0f8bbd,stroke-width:2px,color:#fff,rx:8,ry:8;
+    classDef queue_node fill:#f39c12,stroke:#d68910,stroke-width:2px,color:#fff,rx:8,ry:8;
+    classDef cloud_asr fill:#8e44ad,stroke:#732d91,stroke-width:2px,color:#fff,rx:8,ry:8;
+    classDef local_asr fill:#ff6d5b,stroke:#e55a4b,stroke-width:2px,color:#fff,rx:8,ry:8;
+
+    StartBtn((启动监听 start_listening)):::trigger
+    
+    DetectEnv{环境检测策略 _determine_engine}:::process_node
+    RunScrcpy[1. 外部唤拉小青蛙 scrcpy -s serial --no-video --audio-codec=raw --record=- --record-format=wav]:::scrcpy_node
+    PipeRead[Capture Thread 每次读取 19200 bytes 空域数据]:::scrcpy_node
+    
+    WaveClean[跳过前44字符WAV头 防止爆音/底噪残留]:::process_node
+    ConvertPCMD[Int16 双声道 PCM 构建]:::process_node
+    Mono[取平均合并为单声道]:::process_node
+    Resample[降采样 48kHz -> 16kHz]:::process_node
+    Normalize[归一化 Float32 值域 -1.0 ~ 1.0]:::process_node
+    AudioQueue[(核心跨线程数据队列 audio_queue)]:::queue_node
+
+    EmotionThread[每3秒定点重采样推断 提取 50个chunk 数据]:::local_asr
+    SenseVoice[本地 iic/SenseVoiceSmall 推断提取标签]:::local_asr
+    EmotionState((全局_current_emotion状态器)):::queue_node
+
+    MainInferThread[Cloud Thread 长阻塞高速读取]:::cloud_asr
+    ConvertBack[还原成 Int16 bytes 实时推送 WebSocket 音频帧]:::cloud_asr
+    DashScope[DashScope 云端 paraformer-realtime-v2]:::cloud_asr
+    
+    SleepWait[强制静默 3秒 重置 WebSocket 阻止内存泄露]:::process_node
+    LocalEngine[FunASR Thread 兜底 本地离线批次模式]:::local_asr
+    
+    CombineResult{拼接识别结果文本 与 EmotionState}:::process_node
+    FinalCallback([触发上层业务回调 callback: EmotionText]):::trigger
+
+    StartBtn --> DetectEnv
+    DetectEnv -->|实体手机 + Mac| RunScrcpy
+    RunScrcpy -.->|管道持续读流| PipeRead
+    
+    PipeRead --> WaveClean
+    WaveClean --> ConvertPCMD
+    ConvertPCMD --> Mono
+    Mono --> Resample
+    Resample --> Normalize
+    Normalize --> AudioQueue
+
+    AudioQueue -.-> |同步复制 PCM| EmotionThread
+    EmotionThread --> SenseVoice
+    SenseVoice --> EmotionState
+
+    AudioQueue --> MainInferThread
+    MainInferThread --> ConvertBack
+    ConvertBack --> DashScope
+    
+    DashScope --> |静音 code 44| SleepWait
+    DashScope --> |连续5次异常/断网重连失败| LocalEngine
+    
+    DashScope --> |返回 on_event is_sentence_end=True| CombineResult
+    LocalEngine --> |3s 集中识别返回| CombineResult
+    EmotionState -.-> CombineResult
+    
+    CombineResult --> FinalCallback
