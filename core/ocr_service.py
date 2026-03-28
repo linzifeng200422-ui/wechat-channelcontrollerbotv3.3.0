@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 import numpy as np
 
@@ -16,6 +17,7 @@ class OCRService:
     def __init__(self):
         self._reader = None
         self._is_loading = False
+        self._ocr_lock = threading.Lock()  # 防止多线程同时调用 readtext 导致内存撕裂
     
     @classmethod
     def get_instance(cls):
@@ -63,7 +65,8 @@ class OCRService:
         y_end = int(h * y_end_ratio)
         cropped = arr[y_start:y_end, :, :]
         
-        results = reader.readtext(cropped)
+        with self._ocr_lock:
+            results = reader.readtext(cropped)
         
         parsed = []
         for (bbox, text, conf) in results:
@@ -99,3 +102,9 @@ class OCRService:
             if any(kw in text for kw in keywords):
                 return (cx, cy)
         return None
+
+    def readtext_safe(self, img_array):
+        """线程安全的 readtext 调用，供需要自定义裁剪的调用方使用（如 listener 弹幕扫描）"""
+        reader = self.get_reader()
+        with self._ocr_lock:
+            return reader.readtext(img_array)

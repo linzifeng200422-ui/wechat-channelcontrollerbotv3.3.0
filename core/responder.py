@@ -610,33 +610,22 @@ class Responder:
 
     # 步骤 1: 点击「聊一聊」
     self.adb.tap(chat_pos[0], chat_pos[1])
+    time.sleep(1.5)  # 等待输入框和键盘弹出
 
-    # 【第1道 BACK】等键盘完全弹出后收起，保留底部输入框
-    time.sleep(1.5)
-    _safe_back("第1道：点击聊一聊后收键盘")
-
-    # 二次确认：BACK 是否把输入框也关掉了
-    img_after_back = self.adb.screenshot()
-    if not _screen_changed(img_before, img_after_back):
-      logger.warning("⚠️ press_back 后底部输入框消失，重新点击「聊一聊」")
-      self.adb.tap(chat_pos[0], chat_pos[1])
-      time.sleep(1.5)
-      _safe_back("第1道重试：重新点击后收键盘")
-
-    # 步骤 2: 验证输入框是否在底部保留
+    # 步骤 2: 验证输入框是否弹出
     img_after_chat = self.adb.screenshot()
     if not _screen_changed(img_before, img_after_chat):
       logger.warning("⚠️ 点击「聊一聊」后界面无变化，输入框可能未弹出")
       return False
 
-    # 步骤 3: 调用 UIA2 剪贴板粘贴文字
+    # 步骤 3: 调用 UIA2 剪贴板粘贴文字（无需关闭键盘，直接注入）
     if not self.adb.input_text(reply_text):
       logger.warning("⚠️ input_text 返回失败")
       return False
     time.sleep(0.8)
 
-    # 【第2道 BACK】粘贴后检测键盘是否又弹起（PASTE 事件容易唤醒键盘）
-    _safe_back("第2道：粘贴后检测键盘")
+    # 【仅此 1 道防遮挡 BACK】粘贴完毕后，收起键盘，确保露出发言/发送按钮供下一阶段 OCR
+    _safe_back("防遮挡：粘贴完毕后收键盘")
 
     # 步骤 4: 点击「发送」按钮
     img_with_input = self.adb.screenshot()
