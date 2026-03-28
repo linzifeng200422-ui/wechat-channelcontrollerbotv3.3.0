@@ -8,9 +8,9 @@ logger = setup_logger(__name__)
 
 # ====== 默认值区域（内置 API Key，客户零配置即可使用） ======
 _HARDCODED_LLM_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-_HARDCODED_LLM_API_KEY = "sk-4334358e86814215ae20fd600219e8fb"
+_HARDCODED_LLM_API_KEY = "sk-c9a9e3f8d0ed45d89693f15bbf9a53ea"
 _HARDCODED_LLM_MODEL = "qwen-plus"
-_HARDCODED_ASR_API_KEY = "sk-4334358e86814215ae20fd600219e8fb"
+_HARDCODED_ASR_API_KEY = "sk-c9a9e3f8d0ed45d89693f15bbf9a53ea"
 _HARDCODED_ASR_ENGINE = "cloud"  # cloud = 阿里百炼 DashScope Paraformer API, local = 本地 FunASR
 
 
