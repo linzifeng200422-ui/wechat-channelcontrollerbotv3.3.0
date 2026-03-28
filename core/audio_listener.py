@@ -256,7 +256,10 @@ class AudioListener:
                         if text:
                             logger.info("[FunASR识别]: %s", text)
                             if self.callback:
-                                self.callback(text)
+                                if EmotionText is not None:
+                                    self.callback(EmotionText(text, self._current_emotion))
+                                else:
+                                    self.callback(text)
                 except Exception as e:
                     logger.error("FunASR 推断出错: %s", e, exc_info=True)
 
@@ -330,9 +333,12 @@ class AudioListener:
                     text = sentence.get("text", "").strip()
                     is_end = RecognitionResult.is_sentence_end(sentence)
                     if text and is_end:
-                        logger.info("[Cloud ASR]: %s", text)
+                        logger.info("[Cloud ASR]: %s (情绪=%s)", text, asr_callback_ref._current_emotion)
                         if asr_callback_ref.callback:
-                            asr_callback_ref.callback(text)
+                            if EmotionText is not None:
+                                asr_callback_ref.callback(EmotionText(text, asr_callback_ref._current_emotion))
+                            else:
+                                asr_callback_ref.callback(text)
 
             def on_error(self, result):
                 # code=44 (NO_VALID_AUDIO_ERROR) 是静音时的正常行为，不计入错误
