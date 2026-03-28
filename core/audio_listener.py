@@ -12,7 +12,10 @@ from pathlib import Path
 import os
 import numpy as np
 
-
+try:
+    from core.emotion_text import EmotionText
+except ImportError:
+    EmotionText = None
 
 # DashScope Paraformer 文件识别 API（通过 CF Worker 中转）
 _DASHSCOPE_ASR_URL = "https://dashscope.aliyuncs.com/api/v1/services/audio/asr/transcription"
