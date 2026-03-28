@@ -257,7 +257,7 @@ class AudioListener:
                             logger.info("[FunASR识别]: %s", text)
                             if self.callback:
                                 if EmotionText is not None:
-                                    self.callback(EmotionText(text, self._current_emotion))
+                                    self.callback(EmotionText(text, "NEUTRAL"))
                                 else:
                                     self.callback(text)
                 except Exception as e:
@@ -333,10 +333,10 @@ class AudioListener:
                     text = sentence.get("text", "").strip()
                     is_end = RecognitionResult.is_sentence_end(sentence)
                     if text and is_end:
-                        logger.info("[Cloud ASR]: %s (情绪=%s)", text, asr_callback_ref._current_emotion)
+                        logger.info("[Cloud ASR]: %s (情绪=%s)", text, "NEUTRAL")
                         if asr_callback_ref.callback:
                             if EmotionText is not None:
-                                asr_callback_ref.callback(EmotionText(text, asr_callback_ref._current_emotion))
+                                asr_callback_ref.callback(EmotionText(text, "NEUTRAL"))
                             else:
                                 asr_callback_ref.callback(text)
 
