@@ -329,7 +329,7 @@ class Responder:
         )
 
         response = client.chat.completions.create(
-          model="qwen3.5-plus",
+          model=self.config.LLM_MODEL,
           messages=[
             {"role": "system", "content": context_prompt},
             {"role": "user",
