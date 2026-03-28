@@ -73,12 +73,12 @@ fi
 
 # ---------- 4. 创建虚拟环境 ----------
 echo "📦 创建 Python 虚拟环境..."
-if [ ! -d "venv" ]; then
-  python3 -m venv venv
-  echo "   ✅ venv 已创建"
-else
-  echo "   已存在，跳过"
+if [ -d "venv" ]; then
+  echo "   ⚠️ 检测到历史残留 venv，正在将其彻底抹除重建..."
+  rm -rf venv
 fi
+python3 -m venv venv
+echo "   ✅ 纯净版 venv 已重生"
 
 # ---------- 5. 安装依赖  ----------
 echo "📦 安装 Python 依赖..."
