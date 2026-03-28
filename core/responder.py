@@ -293,15 +293,10 @@ class Responder:
     client = self._get_llm_client()
     if client:
       try:
-        # ====== 情绪感知：从 EmotionText 提取情绪并更新 VibeTracker ======
-        current_emotion = getattr(message, 'emotion', 'NEUTRAL')
-        vibe_instruction = ""
-        dynamic_temp = 0.85  # 默认温度
-        if self.vibe_tracker:
-          self.vibe_tracker.update(current_emotion)
-          vibe_instruction, dynamic_temp = self.vibe_tracker.get_vibe_prompt(sales_stage)
-          logger.debug("情绪注入: emotion=%s, vibe=%s, temp=%.2f",
-                       current_emotion, self.vibe_tracker.get_vibe(), dynamic_temp)
+        # 去除情绪模块，保持默认温度
+        dynamic_temp = 0.85
+        # 提取纯文本（防止传进来的是 EmotionText 对象）
+        pure_message = str(message)
 
         # 构建真实消费者视角的 System Prompt（融入6大消费者弹幕行为类型）
         import random
@@ -314,22 +309,18 @@ class Responder:
         ]
         chosen_persona = random.choice(personas)
 
-        if vibe_instruction:
-            emotion_mapping = f"针对上述主播的【{vibe_instruction}】状态，你的反应策略：如果主播高昂急促逼单，你必须表现出【错失恐惧FOMO或急切想买】；如果主播平缓讲解，你必须表现出【抛出痛点疑问或细节追问】。绝不要跟读主播情绪。"
-        else:
-            emotion_mapping = "顺应当前销售阶段，基于人设自然发问或互动。"
+        emotion_mapping = "紧密顺应当前销售策略阶段，基于人设自然发问或互动。"
 
         context_prompt = (
             f"你是一个真实的电商直播间观众，当前正在用手机看直播。\n"
             f"【你的真实人设】\n"
             f"{chosen_persona[0]}：{chosen_persona[1]}\n\n"
-            f"【直播间当前状态】\n"
-            f"- 销售阶段: {sales_stage}\n"
-            f"- 商品信息: {product_info}\n"
-            f"- 主播状态/语气: {vibe_instruction if vibe_instruction else '常规卖货'}\n\n"
+            f"【直播间当前状态与策略】\n"
+            f"- 销售阶段及策略: {sales_stage}\n"
+            f"- 商品信息: {product_info}\n\n"
             f"【你的互动反应策略】\n"
             f"{emotion_mapping}\n"
-            f"除了上述临时反应，绝不脱离你的【真实人设】基调。\n\n"
+            f"绝不脱离你的【真实人设】基调。\n\n"
             f"【极端拟真化约束】\n"
             f"1. 最大字数绝对不能超过 12 个字，越简短越真实。\n"
             f"2. 绝对不许使用句号（。）或逗号（，）。可以用少量感叹号（！）或问号（？）或直接用空格。\n"
@@ -338,11 +329,11 @@ class Responder:
         )
 
         response = client.chat.completions.create(
-          model=self.config.LLM_MODEL,
+          model="qwen3.5-plus",
           messages=[
             {"role": "system", "content": context_prompt},
             {"role": "user",
-             "content": f"主播刚才说：{message}\n你作为消费者自然回一句弹幕（15字内，贴合商品，像真人打字）："}
+             "content": f"配合策略阶段({sales_stage})，针对主播刚才说的话：“{pure_message}”\n你作为消费者自然回一句弹幕（15字内，贴合商品，像真人打字）："}
           ],
           max_tokens=30,
           temperature=dynamic_temp
