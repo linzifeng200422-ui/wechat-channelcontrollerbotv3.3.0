@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul 2>nul
-title Video Bot v2.1
+title Video Bot v2.2.9
 
 REM ---------- Pre-checks ----------
 if not exist "venv\Scripts\python.exe" (
@@ -34,7 +34,7 @@ if errorlevel 1 (
 REM ---------- Launch ----------
 echo.
 echo ========================================
-echo   Video Bot v2.1 Starting...
+echo   Video Bot v2.2.9 Starting...
 echo   Web UI: http://localhost:8080
 echo   Close this window to stop the bot
 echo ========================================

@@ -1,10 +1,10 @@
 @echo off
 chcp 65001 >nul 2>nul
-title [Setup] Video Bot v2.1
+title [Setup] Video Bot v2.2.9
 
 echo.
 echo ========================================
-echo   Video Bot v2.1 - Setup
+echo   Video Bot v2.2.9 - Setup
 echo ========================================
 echo.
 

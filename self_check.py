@@ -63,7 +63,7 @@ def section(title):
 
 def run_all_checks():
   """运行全部自检"""
-  print(f"\n{BOLD}视频号场控机器人 v2.1 — 环境自检诊断{RESET}")
+  print(f"\n{BOLD}视频号场控机器人 v2.2.9 — 环境自检诊断{RESET}")
   print(f"运行时间: {__import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
   print(f"操作系统: {platform.system()} {platform.release()} ({platform.machine()})")
   print(f"项目目录: {PROJECT_ROOT}")
