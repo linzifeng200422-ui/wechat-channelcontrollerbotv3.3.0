@@ -62,7 +62,7 @@ class CVService:
                     best_tw, best_th = rw, rh
 
             # 匹配阈值
-            if best_val >= 0.5:
+            if best_val >= 0.86:
                 actual_x = best_loc[0] + best_tw // 2
                 actual_y = int(h * 0.5) + best_loc[1] + best_th // 2
                 return (actual_x, actual_y)

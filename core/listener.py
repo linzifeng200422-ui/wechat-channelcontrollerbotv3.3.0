@@ -215,9 +215,9 @@ class DanmuListener:
       x1, y1, x2, y2 = self._dynamic_danmu_region
       crop = img.crop((x1, y1, x2, y2))
 
-      # 3. OCR 识别
+      # 3. OCR 识别（通过 OCR 单例的 readtext_safe 走并发锁保护）
       img_array = np.array(crop)
-      results = self._reader.readtext(img_array)
+      results = self._ocr_service.readtext_safe(img_array)
 
       # 4. 提取文本
       comments = []
