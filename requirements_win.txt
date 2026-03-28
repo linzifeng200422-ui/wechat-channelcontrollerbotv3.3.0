@@ -13,6 +13,9 @@ requests
 cryptography
 dashscope
 numpy
+opencv-python-headless
+flask-cors
+werkzeug
 
 # === 音频采集（sounddevice 引擎） ===
 # soundcard 不在这里装（需要 C 编译器），安装并启动.bat 中单独可选安装

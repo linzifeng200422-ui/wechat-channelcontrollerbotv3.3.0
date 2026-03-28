@@ -16,3 +16,5 @@ modelscope
 soundcard
 scikit-image
 opencv-python
+flask-cors
+werkzeug
