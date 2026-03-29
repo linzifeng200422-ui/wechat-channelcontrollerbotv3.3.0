@@ -564,12 +564,17 @@ class Responder:
     """全面接管自底层视觉库：扫描直播间底部的推荐弹幕气泡并点击。"""
     try:
       pil_img = self.adb.screenshot()
+      if pil_img is None:
+        logger.debug("气泡扫描：截图失败")
+        return False
       pos = self._cv_service.find_quick_reply_bubble(pil_img)
       if pos:
         logger.info("🫧 精准击杀推荐气泡！ -> 坐标 (%d, %d)", pos[0], pos[1])
         self.adb.tap(pos[0], pos[1])
         time.sleep(1.0)
         return True
+      else:
+        logger.debug("气泡扫描：未检测到推荐气泡（模板匹配未达阈值）")
       return False
     except Exception as e:
       logger.debug("气泡 CV 异常: %s", e)

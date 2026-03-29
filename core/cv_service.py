@@ -62,8 +62,8 @@ class CVService:
                     best_loc = max_loc
                     best_tw, best_th = rw, rh
 
-            # 匹配阈值
-            if best_val >= 0.5:
+            # v3.0.0: 匹配阈值从 0.5 降到 0.45，提高气泡检出率
+            if best_val >= 0.45:
                 actual_x = best_loc[0] + best_tw // 2
                 actual_y = int(h * 0.5) + best_loc[1] + best_th // 2
                 return (actual_x, actual_y)
