@@ -1,8 +1,0 @@
-easyocr
-Pillow
-numpy
-openai
-python-dotenv
-requests
-flask
-flask-socketio
