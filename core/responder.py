@@ -488,7 +488,7 @@ class Responder:
     if img is None:
       return None
     try:
-      pos = self._ocr_service.find_keyword_center(img, [keyword], y_start_ratio=0.5)
+      pos = self._ocr_service.find_keyword_center(img, [keyword], y_start_ratio=0.6)
       if pos:
         logger.debug("OCR 定位 '%s' → (%d, %d)", keyword, pos[0], pos[1])
         # 缓存成功坐标，带时间戳实现 TTL 期限
