@@ -561,21 +561,47 @@ class Responder:
 
 
   def _try_click_suggestion(self) -> bool:
-    """全面接管自底层视觉库：扫描直播间底部的推荐弹幕气泡并点击。"""
+    """扫描直播间底部的推荐弹幕气泡 → 点击 → 填入文字 → 点击发送 → 验证。"""
     try:
       pil_img = self.adb.screenshot()
       if pil_img is None:
         logger.debug("气泡扫描：截图失败")
         return False
       pos = self._cv_service.find_quick_reply_bubble(pil_img)
-      if pos:
-        logger.info("🫧 精准击杀推荐气泡！ -> 坐标 (%d, %d)", pos[0], pos[1])
-        self.adb.tap(pos[0], pos[1])
-        time.sleep(1.0)
+      if not pos:
+        logger.debug("气泡扫描：未检测到推荐气泡（模板匹配未达阈值）")
+        return False
+
+      # 步骤1：点击气泡（把推荐文字填入输入框）
+      logger.info("🫧 发现推荐气泡！ -> 坐标 (%d, %d)，点击填入...", pos[0], pos[1])
+      self.adb.tap(pos[0], pos[1])
+      time.sleep(1.5)
+
+      # 步骤2：OCR 找「发送/发表」按钮
+      img_after_bubble = self.adb.screenshot()
+      send_keywords = ["发送", "发表"]
+      send_pos = self._find_button_cached_or_ocr(send_keywords, img_after_bubble)
+      if not send_pos:
+        logger.warning("⚠️ 点击气泡后未找到「发送」按钮，可能气泡未生效")
+        # 按 BACK 清理残留
+        if self.adb.is_physical_device:
+          self.adb.press_back()
+        return False
+
+      # 步骤3：点击发送
+      img_before_send = self.adb.screenshot()
+      self.adb.tap(send_pos[0], send_pos[1])
+      time.sleep(1.0)
+
+      # 步骤4：CV 验证是否发送成功（绿色标记跳变）
+      img_after_send = self.adb.screenshot()
+      if self._verify_sent_text(img_before_send, img_after_send):
+        logger.info("✅ 推荐气泡发送验证成功！")
         return True
       else:
-        logger.debug("气泡扫描：未检测到推荐气泡（模板匹配未达阈值）")
-      return False
+        logger.warning("⚠️ 推荐气泡发送后 CV 未检测到绿色标记，可能失败")
+        return False
+
     except Exception as e:
       logger.debug("气泡 CV 异常: %s", e)
       return False
