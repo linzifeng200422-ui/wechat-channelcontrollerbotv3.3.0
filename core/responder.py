@@ -871,8 +871,7 @@ class Responder:
 
         try:
           if self._do_send(reply_text):
-            self._last_reply_time = time.time()
-            # 发送成功计入历史记忆，供往后去重比对
+            # 发送成功计入历史记忆，供往后去重比对（时间已在发送前记录）
             self._sent_history.append(reply_text)
             # 防封：更新计数器
             self._daily_count += 1
