@@ -349,13 +349,13 @@ class Responder:
           messages=[
             {"role": "system", "content": context_prompt},
             {"role": "user",
-             "content": f"主播说的话："{pure_message}"\n作为{chosen_persona[0]}消费者，自然回一句弹幕（12字内）："}
+             "content": f"主播说的话：\u201c{pure_message}\u201d\n作为{chosen_persona[0]}消费者，自然回一句弹幕（12字内）："}
           ],
           max_tokens=20,
           temperature=dynamic_temp
         )
         reply = response.choices[0].message.content.strip()
-        reply = reply.strip('"\''""\u2018\u2019')
+        reply = reply.strip('"\'\u201c\u201d\u2018\u2019')
         # v3.0.0: LLM 返回质量检查
         if len(reply) > 15 or len(reply) < 2 or "弹幕" in reply or "：" in reply or "作为" in reply:
             logger.warning("LLM 返回质量不佳: %s，降级到规则", reply)
