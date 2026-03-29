@@ -73,22 +73,22 @@ try:
   # 点击第一个可用的直播间（通常是列表里的第一个非标题元素）
   print("\n尝试进入第一个直播间...")
   try:
-  # 微信直播列表通常是 RecyclerView 里的 item
-  items = driver.find_elements(By.XPATH,
-    "//androidx.recyclerview.widget.RecyclerView//android.widget.FrameLayout")
-  if not items:
+    # 微信直播列表通常是 RecyclerView 里的 item
     items = driver.find_elements(By.XPATH,
-      "//android.widget.ListView//android.widget.LinearLayout")
-  if items:
-    items[0].click()
-    print("已点击第一个直播间，等待加载...")
-    time.sleep(5)
-  else:
-    print("未找到直播间列表项，等你手动点一个直播间...")
-    time.sleep(10)
+      "//androidx.recyclerview.widget.RecyclerView//android.widget.FrameLayout")
+    if not items:
+      items = driver.find_elements(By.XPATH,
+        "//android.widget.ListView//android.widget.LinearLayout")
+    if items:
+      items[0].click()
+      print("已点击第一个直播间，等待加载...")
+      time.sleep(5)
+    else:
+      print("未找到直播间列表项，等你手动点一个直播间...")
+      time.sleep(10)
   except Exception as e:
-  print(f"点击直播间失败: {e}")
-  time.sleep(10)
+    print(f"点击直播间失败: {e}")
+    time.sleep(10)
 
   # === 直播间弹幕扫描 ===
   act3 = driver.current_activity
@@ -97,41 +97,37 @@ try:
   elements = driver.find_elements(By.CLASS_NAME, "android.widget.TextView")
   print(f"共 {len(elements)} 个:")
   for i, el in enumerate(elements):
-  try:
-    text = (el.text or "").strip().replace('\n', ' ')[:40]
-    res_id = el.get_attribute('resource-id') or ''
-    cls = el.get_attribute('class') or ''
-    print(f"  {i:<4} {text:<42}{res_id}")
-  except Exception:
-    pass
-
+    try:
+      text = (el.text or '').strip().replace('\n', ' ')[:40]
+      res_id = el.get_attribute('resource-id') or ''
+      cls = el.get_attribute('class') or ''
+      print(f"  {i:<4} {text:<42}{res_id}")
+    except Exception:
+      pass
   print("\n--- 容器控件 ---")
   for cls in ["android.widget.ListView", "androidx.recyclerview.widget.RecyclerView",
-            "android.widget.ScrollView", "android.view.ViewGroup"]:
-  found = driver.find_elements(By.CLASS_NAME, cls)
-  if found:
-    print(f"\n[{cls}] × {len(found)}:")
-    for j, el in enumerate(found[:5]):
-      res_id = el.get_attribute('resource-id') or ''
-      bounds = el.get_attribute('bounds') or ''
-      print(f"  #{j} id={res_id}  bounds={bounds}")
-
+              "android.widget.ScrollView", "android.view.ViewGroup"]:
+    found = driver.find_elements(By.CLASS_NAME, cls)
+    if found:
+      print(f"\n[{cls}] × {len(found)}:")
+      for j, el in enumerate(found[:5]):
+        res_id = el.get_attribute('resource-id') or ''
+        bounds = el.get_attribute('bounds') or ''
+        print(f"  #{j} id={res_id}  bounds={bounds}")
   # 专门查找 EditText（输入框）
   print("\n--- EditText（输入框）---")
   inputs = driver.find_elements(By.CLASS_NAME, "android.widget.EditText")
   for i, el in enumerate(inputs):
-  res_id = el.get_attribute('resource-id') or ''
-  text = (el.text or "").strip()[:30]
-  print(f"  #{i} id={res_id} text={text}")
-
+    res_id = el.get_attribute('resource-id') or ''
+    text = (el.text or '').strip()[:30]
+    print(f"  #{i} id={res_id} text={text}")
   # 查找按钮
   print("\n--- Button ---")
   buttons = driver.find_elements(By.CLASS_NAME, "android.widget.Button")
   for i, el in enumerate(buttons):
-  res_id = el.get_attribute('resource-id') or ''
-  text = (el.text or "").strip()[:30]
-  print(f"  #{i} id={res_id} text={text}")
-
+    res_id = el.get_attribute('resource-id') or ''
+    text = (el.text or '').strip()[:30]
+    print(f"  #{i} id={res_id} text={text}")
 finally:
   driver.quit()
 print("\n✅ 探测完成")
