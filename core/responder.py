@@ -482,7 +482,7 @@ class Responder:
     """
     用 OCR 在截图上定位按钮文字的中心坐标
     
-    优化策略：调用全局 OCR 服务，只扫描屏幕底部 1/2 区域
+    优化策略：调用全局 OCR 服务，只扫描屏幕底部 40% 区域（从50%优化）
     返回的坐标已换算回全屏绝对坐标
     """
     if img is None:
@@ -549,7 +549,7 @@ class Responder:
       return True
 
     # 兜底：如果弹幕滚得太快，隔 0.3s 二次探测
-    time.sleep(0.3)
+    time.sleep(0.2)
     img_retry = self.adb.screenshot()
     success2 = self._cv_service.verify_sent_diff(img_before, img_retry)
     if success2:
@@ -575,7 +575,7 @@ class Responder:
       # 步骤1：点击气泡（把推荐文字填入输入框）
       logger.info("🫧 发现推荐气泡！ -> 坐标 (%d, %d)，点击填入...", pos[0], pos[1])
       self.adb.tap(pos[0], pos[1])
-      time.sleep(1.5)
+      time.sleep(1.0)
 
       # 步骤2：OCR 找「发送/发表」按钮
       img_after_bubble = self.adb.screenshot()
@@ -591,7 +591,7 @@ class Responder:
       # 步骤3：点击发送
       img_before_send = self.adb.screenshot()
       self.adb.tap(send_pos[0], send_pos[1])
-      time.sleep(1.0)
+      time.sleep(0.5)
 
       # 步骤4：CV 验证是否发送成功（绿色标记跳变）
       img_after_send = self.adb.screenshot()
@@ -624,7 +624,7 @@ class Responder:
       logger.info("🔄 底部互动栏未找到，点击屏幕中央唤醒 UI 后重试...")
       h, w = img_before.size[1], img_before.size[0]
       self.adb.tap(w // 2, h // 2)
-      time.sleep(1.5)
+      time.sleep(1.0)
       img_before = self.adb.screenshot()
       chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
     if not chat_pos:
@@ -664,13 +664,13 @@ class Responder:
       if _keyboard_shown():
         logger.debug("🔽 %s → 检测到键盘弹出，执行 BACK 收起", reason)
         self.adb.press_back()
-        time.sleep(0.8)
+        time.sleep(0.5)
       else:
         logger.debug("🛡️ %s → 键盘未弹出，跳过 BACK 防止退出直播间", reason)
 
     # 步骤 1: 点击「聊一聊」
     self.adb.tap(chat_pos[0], chat_pos[1])
-    time.sleep(1.5)  # 等待输入框和键盘弹出
+    time.sleep(1.0)  # 等待输入框和键盘弹出（从1.5s优化）
 
     # 步骤 2: 验证输入框是否弹出
     img_after_chat = self.adb.screenshot()
@@ -682,7 +682,7 @@ class Responder:
     if not self.adb.input_text(reply_text):
       logger.warning("⚠️ input_text 返回失败")
       return False
-    time.sleep(0.8)
+    time.sleep(0.5)
 
     # 【仅此 1 道防遮挡 BACK】粘贴完毕后，收起键盘，确保露出发言/发送按钮供下一阶段 OCR
     _safe_back("防遮挡：粘贴完毕后收键盘")
@@ -740,7 +740,7 @@ class Responder:
     if not self.adb.input_text(reply_text):
       logger.warning("⚠️ input_text 返回失败")
       return False
-    time.sleep(0.8)
+    time.sleep(0.5)
 
     # 步骤 3: 点击「发送」按钮
     img_with_input = self.adb.screenshot()
@@ -864,7 +864,7 @@ class Responder:
               pass
           else:
             self._cleanup_emulator_residue()
-          time.sleep(0.8)
+          time.sleep(0.5)
 
         try:
           if self._do_send(reply_text):
@@ -879,7 +879,7 @@ class Responder:
                         self._daily_count, self.DAILY_SEND_LIMIT)
             # 85% 概率额外点击一个官方推荐气泡（模拟真人浏览习惯）
             if random.random() < 0.85:
-              time.sleep(random.uniform(2.0, 5.0))  # 真人不会发完马上点气泡
+              time.sleep(random.uniform(1.0, 2.0))  # 缩短气泡延迟
               try:
                 self._try_click_suggestion()
               except Exception as e:
