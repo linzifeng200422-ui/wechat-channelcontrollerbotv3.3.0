@@ -221,6 +221,15 @@ def api_detect():
     'reply_cooldown': _app_config.REPLY_COOLDOWN,
     'guaranteed_reply_mins': _app_config.GUARANTEED_REPLY_MINS,
     'strategies': _strategy_switches.copy(),
+    # v3.0.0: 人设选择（0=随机，1=羊毛党，2=细节控，3=捧场老粉，4=犹豫纠结型）
+    'persona_index': int(getattr(_app_config, 'PERSONA_INDEX', 0) or 0),
+    'persona_options': [
+      {'value': 0, 'label': '🎲 随机（每轮直播随机一个）'},
+      {'value': 1, 'label': '🐑 羊毛党/跟风小白（容易被煽动，一听限量就着急）'},
+      {'value': 2, 'label': '🔍 细节控/挑剔精（谨慎爱挑刺，总怀疑主播忽悠）'},
+      {'value': 3, 'label': '🎉 捧场老粉/气氛组（活泼外向，喜欢活跃气氛）'},
+      {'value': 4, 'label': '😰 犹豫纠结型（想买又怕踩坑，喜欢问大家意见）'},
+    ],
     'running': _bot_running.is_set(),  # 关键：告知前端当前是否在运行
   }
 
@@ -303,12 +312,13 @@ def api_save_config():
     'reply_cooldown': 'REPLY_COOLDOWN',
     'guaranteed_reply_mins': 'GUARANTEED_REPLY_MINS',
     'adb_device': 'ADB_DEVICE',
+    'persona_index': 'PERSONA_INDEX',  # v3.0.0: 人设选择
   }
 
   for ui_key, env_key in allowed_fields.items():
     if ui_key in data and data[ui_key] is not None:
       val = data[ui_key]
-      if env_key in ('REPLY_COOLDOWN', 'GUARANTEED_REPLY_MINS'):
+      if env_key in ('REPLY_COOLDOWN', 'GUARANTEED_REPLY_MINS', 'PERSONA_INDEX'):
         val = int(val)
       # 1. 内存更新
       setattr(_app_config, env_key, val)

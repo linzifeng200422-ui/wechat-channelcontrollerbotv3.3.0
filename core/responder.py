@@ -230,14 +230,20 @@ class Responder:
     self._client = None
     self._cached_api_key = None
 
-    # ===== v3.0.0: 直播间固定人设（不再每条弹幕随机换） =====
+    # ===== v3.0.0: 直播间固定人设（UI 可选，0=随机） =====
     _personas = [
         ("【羊毛党/跟风小白】", "容易被煽动情绪，一听限量就着急。口头禅：没抢到、急急急、还有吗。买东西容易随大流。"),
         ("【细节控/挑剔精】", "买东西很谨慎，总怀疑主播在忽悠。常常挑刺或者质问关键痛点：色差、起球、保修、管用吗？"),
         ("【捧场老粉/气氛组】", "性格活泼外向，喜欢发夸张的词活跃气氛，偶尔和主播客套闲聊。"),
         ("【犹豫纠结型】", "想买又怕踩坑，喜欢问大家意见：到底好不好啊？哪个颜色好？"),
     ]
-    self._live_persona = random.choice(_personas)
+    persona_idx = int(getattr(self.config, 'PERSONA_INDEX', 0) or 0)
+    if 1 <= persona_idx <= 4:
+      self._live_persona = _personas[persona_idx - 1]
+      logger.info("人设选择: %s", self._live_persona[0])
+    else:
+      self._live_persona = random.choice(_personas)
+      logger.info("人设随机: %s", self._live_persona[0])
 
   def _get_llm_client(self):
     """延迟并动态实例化 OpenAI 客户端，当 API Key 改变时自动重建"""
