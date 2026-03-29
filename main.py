@@ -1,5 +1,5 @@
 """
-main.py — 全链路多线程守护核心 (Phase 6)
+main.py — 全链路多线程守护核心 v3.0.0
 """
 import sys
 import time
@@ -15,7 +15,7 @@ from core.responder import Responder
 from core.audio_listener import AudioListener
 from core.sales_strategy import SalesStrategy, run_strategy_mock
 from core.ocr_service import OCRService
-from core.vibe_tracker import VibeTracker
+# VibeTracker 已移除（情绪系统在 v3.0.0 中移除，此前该系统为死代码，情绪标签始终为 NEUTRAL）
 
 logger = setup_logger(__name__)
 
@@ -71,7 +71,7 @@ def adb_sender_thread(reply_task_queue, responder):
 
 
 def main():
-    logger.info("启动视频号直播间场控机器人 v2.2.4 (情绪感知版)...")
+    logger.info("启动视频号直播间场控机器人 v3.0.0...")
 
     # 0. 初始化全局配置并在内存中传递 (Dependency Injection)
     app_config = AppConfig.from_env()
@@ -88,11 +88,7 @@ def main():
     OCRService.get_instance().get_reader()
     logger.info("全局 EasyOCR 预热完成")
 
-    # 创建情绪状态机并注入 Responder
-    vibe_tracker = VibeTracker()
     responder = Responder(app_config=app_config, adb=adb)
-    responder.vibe_tracker = vibe_tracker
-    logger.info("✅ VibeTracker 情绪状态机已注入 Responder")
     danmu_listener = DanmuListener(app_config=app_config, adb=adb)
     audio_listener = AudioListener(device_serial=adb.device, asr_engine=app_config.ASR_ENGINE, app_config=app_config)
     sales_strategy = SalesStrategy(silence_timeout=60)
@@ -156,7 +152,7 @@ def main():
             # A. 监控内存爆炸防崩溃 (由于长时间开播 OCR 和 LLM 可能导致的泄露)
             if danmu_listener._seen_texts is not None and len(danmu_listener._seen_texts) > 500:
                 logger.info("Watchdog: 清理弹幕去重缓存防止 OOM")
-                while len(danmu_listener._seen_texts) > 100:
+                while len(danmu_listener._seen_texts) > 200:
                     try:
                         danmu_listener._seen_texts.popitem(last=False)
                     except KeyError:

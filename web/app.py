@@ -31,7 +31,6 @@ from core.responder import Responder, _STAGE_COOLDOWN_MAP
 from core.audio_listener import AudioListener
 from core.sales_strategy import SalesStrategy
 from core.ocr_service import OCRService
-from core.vibe_tracker import VibeTracker
 
 if getattr(sys, 'frozen', False):
     # PyInstaller EXE 环境
@@ -48,14 +47,13 @@ socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
 # ==================== 全局状态 ====================
 _app_config = AppConfig.from_env()
 _bot_thread = None
-_bot_running = False
+_bot_running = threading.Event()  # v3.0.0: 用 Event 替代裸布尔，解决多线程可见性问题
 _bot_start_time = 0  # 启动时间戳，计算运行时长
 _adb = None
 _responder = None
 _audio_listener = None
 _scrcpy_proc = None  # scrcpy 音频转发进程（真机场景）
 _sales_strategy = None
-_vibe_tracker = None  # 情绪状态机实例
 
 # 断线自动重连全局状态（仅真机有效）
 _waiting_for_reconnect = False
@@ -139,10 +137,10 @@ def _heartbeat_loop():
         except Exception:
           pass
 
-      uptime = int(time.time() - _bot_start_time) if _bot_running and _bot_start_time else 0
+      uptime = int(time.time() - _bot_start_time) if _bot_running.is_set() and _bot_start_time else 0
 
       socketio.emit('heartbeat', {
-        'running': _bot_running,
+        'running': _bot_running.is_set(),
         'adb_alive': adb_alive,
         'uptime': uptime,
         'time': time.strftime('%H:%M:%S'),
@@ -151,7 +149,7 @@ def _heartbeat_loop():
       })
 
       # 物理真机：ADB 掉线时发送专门事件并自动保护
-      if _bot_running and not adb_alive and _adb and getattr(_adb, 'is_physical_device', False):
+      if _bot_running.is_set() and not adb_alive and _adb and getattr(_adb, 'is_physical_device', False):
         global _waiting_for_reconnect, _reconnect_target_device
         logging.getLogger('__main__').warning("物理设备断开连接，进入自动挂起保护模式...")
         _reconnect_target_device = _adb.device
@@ -162,14 +160,14 @@ def _heartbeat_loop():
           'msg': '物理设备数据线已断开，进入自动挂机保护中...'
         })
       # 模拟器：ADB 掉线时仅警告
-      elif _bot_running and not adb_alive:
+      elif _bot_running.is_set() and not adb_alive:
         socketio.emit('adb_lost', {
           'time': time.strftime('%H:%M:%S'),
           'msg': 'ADB 连接已断开，请检查模拟器状态'
         })
         
       # 物理真机自动恢复检测
-      if not _bot_running and _waiting_for_reconnect and _reconnect_target_device:
+      if not _bot_running.is_set() and _waiting_for_reconnect and _reconnect_target_device:
         try:
           import subprocess
           out = subprocess.check_output(['adb', 'devices'], timeout=3).decode()
@@ -196,8 +194,8 @@ def index():
 # WebSocket 连接时立即推送当前状态（解决页面刷新后状态丢失）
 @socketio.on('connect')
 def handle_ws_connect():
-  socketio.emit('status', {'running': _bot_running})
-  if _bot_running and _sales_strategy:
+  socketio.emit('status', {'running': _bot_running.is_set()})
+  if _bot_running.is_set() and _sales_strategy:
     try:
       socketio.emit('stage', {
         'time': time.strftime('%H:%M:%S'),
@@ -224,7 +222,7 @@ def api_detect():
     'reply_cooldown': _app_config.REPLY_COOLDOWN,
     'guaranteed_reply_mins': _app_config.GUARANTEED_REPLY_MINS,
     'strategies': _strategy_switches.copy(),
-    'running': _bot_running,  # 关键：告知前端当前是否在运行
+    'running': _bot_running.is_set(),  # 关键：告知前端当前是否在运行
   }
 
   # ADB 自动检测
@@ -336,7 +334,7 @@ def api_start():
   """启动机器人"""
   global _bot_running, _waiting_for_reconnect, _bot_start_kwargs
 
-  if _bot_running:
+  if _bot_running.is_set():
     return jsonify({'error': '已在运行中'}), 400
 
   _waiting_for_reconnect = False # 用户手动点击启动，清除挂起状态
@@ -389,12 +387,6 @@ def _api_start_internal(data):
   # 将策略开关注入到 responder 实例
   _responder._strategy_switches = _strategy_switches
 
-  # ====== 情绪状态机 ======
-  global _vibe_tracker
-  _vibe_tracker = VibeTracker()
-  _responder.vibe_tracker = _vibe_tracker
-  logging.getLogger('__main__').info("✅ VibeTracker 情绪状态机已注入 Responder")
-
   _sales_strategy = SalesStrategy(app_config=_app_config, silence_timeout=20)
 
   last_reply_time = [0.0]
@@ -415,7 +407,7 @@ def _api_start_internal(data):
   def try_send_reply(stage, context_list):
     """后台线程：生成并发送一条弹幕"""
     # 停止后立即放弃发送
-    if not _bot_running:
+    if not _bot_running.is_set():
       return
     # 有线程正在发送中，跳过本轮，防止并发生成同样的回复
     if _sending_in_progress.is_set():
@@ -456,22 +448,16 @@ def _api_start_internal(data):
           'msg': f'零音频输入，触发挂机驻场话术: {reply}'
         })
       else:
-        # 将多个句子拼接成普通字符串，并尝试提取最后一个 EmotionText 的情绪
-        # 防止 str.strip() 和 join 丢失附加的 .emotion 属性
-        current_emo = getattr(context_list[-1], 'emotion', 'NEUTRAL') if context_list else 'NEUTRAL'
+        # 拼接最近的 ASR 文本作为上下文
         context = " ".join([str(c) for c in context_list])
-        
-        # 重新包装为 EmotionText 对象传入
-        from core.emotion_text import EmotionText
-        emo_msg = EmotionText(context, current_emo)
 
         reply = _responder.generate_reply(
           username="主播",  # 必须写主播，千万不能传 BOT_NICKNAME，否则会被 Responder 过滤掉
-          message=emo_msg,
+          message=context,
           sales_stage=stage,
         )
 
-      if not reply or not _bot_running:
+      if not reply or not _bot_running.is_set():
         return
       _sending_lock.set()  # 上锁：暂停退出检测的 tap/OCR，防止干扰发送流程
       result = _responder.send_reply(reply, sales_stage=stage)
@@ -493,7 +479,7 @@ def _api_start_internal(data):
   def handle_audio(text):
     """ASR 回调：识别到主播说的话"""
     # 停止后不再处理任何 ASR 事件
-    if not _bot_running:
+    if not _bot_running.is_set():
       return
     stage = _sales_strategy.get_current_stage()
     # 推送到前端
@@ -504,24 +490,11 @@ def _api_start_internal(data):
     })
 
     # 上下文记忆
-    stripped_text = text.strip() if isinstance(text, str) else text
+    stripped_text = text.strip() if isinstance(text, str) else str(text)
     if stripped_text:
-      # 如果有 emotion 属性，也要继承过去，防止 strip() 后变成纯 str
-      if hasattr(text, 'emotion') and not hasattr(stripped_text, 'emotion'):
-        from core.emotion_text import EmotionText
-        stripped_text = EmotionText(stripped_text, text.emotion)
       _recent_sentences.append(stripped_text)
       last_audio_time[0] = time.time()
       voice_alert_triggered[0] = False  # 收到声音，解警
-
-    # 提取情绪标签并推送前端
-    current_emotion = getattr(text, 'emotion', 'NEUTRAL')
-    if current_emotion != 'NEUTRAL':
-      socketio.emit('emotion', {
-        'time': time.strftime('%H:%M:%S'),
-        'emotion': current_emotion,
-        'vibe': _vibe_tracker.get_vibe() if _vibe_tracker else 'NEUTRAL',
-      })
 
     # 更新销售阶段
     _sales_strategy.update_from_asr(text)
@@ -539,7 +512,7 @@ def _api_start_internal(data):
 
   def run_bot():
     global _bot_running, _bot_start_time
-    _bot_running = True
+    _bot_running.set()
     _bot_start_time = time.time()
     socketio.emit('status', {'running': True})
     try:
@@ -583,7 +556,8 @@ def _api_start_internal(data):
 
 
       # start_listening 内部会阻塞，我们同时使用它的外层守护循环抛出无语音时的强制兜底弹幕
-      while _bot_running:
+      # start_listening 内部会阻塞，我们同时使用它的外层守护循环抛出无语音时的强制兜底弹幕
+      while _bot_running.is_set():
         time.sleep(1)
         now = time.time()
         
@@ -660,8 +634,8 @@ def _api_start_internal(data):
                 logging.getLogger('__main__').warning(
                   "⚠️ 退出检测：仍未找到特征关键词（连续第 %d 次）", run_bot._exit_miss_count)
 
-              if run_bot._exit_miss_count >= 5:
-                logging.getLogger('__main__').error("🚪 检测到连续 5 次无直播间特征，自动停止机器人！")
+              if run_bot._exit_miss_count >= 10:
+                logging.getLogger('__main__').error("🚪 检测到连续 10 次无直播间特征（~100秒），自动停止机器人！")
                 socketio.emit('room_changed', {
                   'time': time.strftime('%H:%M:%S'),
                   'msg': '🚪 检测到已退出直播间，机器人已自动停止'
@@ -671,7 +645,7 @@ def _api_start_internal(data):
                   'type': 'error',
                   'msg': '🚪 检测到已退出直播间，机器人已自动停止'
                 })
-                _bot_running = False
+                _bot_running.clear()
                 break
           except Exception as _e:
             logging.getLogger('__main__').debug("退出检测异常: %s", _e)
