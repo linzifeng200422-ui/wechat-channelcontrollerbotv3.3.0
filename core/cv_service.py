@@ -22,8 +22,7 @@ class CVService:
             if tmpl_gray is not None:
                 th, tw = tmpl_gray.shape
                 # 生成 10 级多尺度梯度 (0.5x ~ 5.0x) 等差涵盖
-                # v3.0.0: 减少到 5 级尺度，节省 50% 计算量
-                scales = np.linspace(0.5, 5.0, 5)
+                scales = np.linspace(0.5, 5.0, 10)
                 for s in scales:
                     resized = cv2.resize(tmpl_gray, (int(tw * s), int(th * s)))
                     self._cv_templates.append((s, resized))
@@ -62,8 +61,8 @@ class CVService:
                     best_loc = max_loc
                     best_tw, best_th = rw, rh
 
-            # v3.0.0: 匹配阈值从 0.5 降到 0.45，提高气泡检出率
-            if best_val >= 0.45:
+            # 匹配阈值
+            if best_val >= 0.5:
                 actual_x = best_loc[0] + best_tw // 2
                 actual_y = int(h * 0.5) + best_loc[1] + best_th // 2
                 return (actual_x, actual_y)
@@ -112,16 +111,13 @@ class CVService:
             # [底层] Bitwise_AND 对撞重叠交集
             overlap = cv2.bitwise_and(diff_mask, green_mask)
             
-            # [If] 重叠区内存在跳变绿色矩形吗?
+            # [If] 重叠区内存在 15~150 大小的跳变绿色矩形吗?
             contours, _ = cv2.findContours(overlap, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            # v3.0.0: 根据屏幕分辨率动态计算面积阈值（基准 1080p）
-            scale = arr2.shape[1] / 1080.0
-            min_area = int(15 * scale * scale)
-            max_area = int(150 * scale * scale)
             for c in contours:
                 x, y, w, h_box = cv2.boundingRect(c)
                 area = w * h_box
-                if min_area <= area <= max_area:
+                # 微信"我"字徽章面积在主流分辨率下一般是 20 到 120 像素之间
+                if 15 <= area <= 150:
                     return True
                     
             return False
