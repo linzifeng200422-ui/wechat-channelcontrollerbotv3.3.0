@@ -455,7 +455,7 @@
     <div class="header">
         <div class="header-title">
             <svg width="28" height="28" viewBox="0 0 24 24" fill="none" style="flex-shrink:0;"><circle cx="12" cy="12" r="10" stroke="url(#lg1)" stroke-width="2"/><path d="M8 12h8M12 8v8" stroke="url(#lg1)" stroke-width="2" stroke-linecap="round"/><defs><linearGradient id="lg1" x1="0" y1="0" x2="24" y2="24"><stop stop-color="#34c759"/><stop offset="1" stop-color="#0066cc"/></linearGradient></defs></svg>
-            零感场控引擎 v2.0
+            零感场控引擎 v3.0.0
             <span id="statusBadge" class="status-badge stopped">
                 <span class="dot"></span><span id="statusText">未启动</span>
             </span>
@@ -510,6 +510,18 @@
         </div>
 
         <h2>🎯 直播间业务配置</h2>
+        <!-- v3.0.0: 人设选择下拉框 -->
+        <div class="form-group">
+            <label>🎭 弹幕人设 <small>(决定自动弹幕的性格风格)</small></label>
+            <select id="cfgPersonaIndex" class="form-control" style="cursor:pointer;">
+                <option value="0">🎲 随机（每轮直播随机一个）</option>
+                <option value="1">🐑 羊毛党/跟风小白（容易被煽动，一听限量就着急）</option>
+                <option value="2">🔍 细节控/挑剔精（谨慎爱挑刺，总怀疑主播忽悠）</option>
+                <option value="3">🎉 捧场老粉/气氛组（活泼外向，喜欢活跃气氛）</option>
+                <option value="4">😰 犹豫纠结型（想买又怕踩坑，喜欢问大家意见）</option>
+            </select>
+        </div>
+
         <div class="form-group">
             <label>AI 角色设定 <small>(决定发言口吻，如"宝妈"或"新手小白")</small></label>
             <textarea id="cfgPersona" class="form-control" spellcheck="false"></textarea>
