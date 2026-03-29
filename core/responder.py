@@ -846,7 +846,10 @@ class Responder:
           return False
 
       logger.info("发送弹幕: %s", reply_text)
-      
+      # v3.0.0: 在发送前就记录时间，让发送耗时算入冷却期
+      # 这样冷却时间是"两次发送的间隔"而非"发送后等待"
+      self._last_reply_time = time.time()
+
       # 最多尝试 2 次（初次 + 1 次重试）
       for attempt in range(2):
         if attempt > 0:
