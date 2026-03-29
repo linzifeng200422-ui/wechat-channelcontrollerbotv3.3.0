@@ -376,11 +376,15 @@ class Responder:
     # 85% 概率不做任何处理，避免画蛇添足
     if random.random() > 0.15:
         return text
-        
+
+    # v3.0.0: 对极短文本（≤2字如"扣1"）不做处理，避免变形
+    if len(text) <= 2:
+        return text
+
     mutations = [
         lambda t: t.rstrip('。！？~，'),           # 去标点
         lambda t: t + random.choice(['啊','呀','哦','嘞','噢','哈']),  # 加语气词
-        lambda t: t[0] + t if len(t) > 2 and random.random() > 0.5 else t,  # 首字重复（如好好看）
+        lambda t: t[0] + t if len(t) > 3 and random.random() > 0.5 else t,  # 首字重复（≥4字才触发）
     ]
     try:
         return random.choice(mutations)(text)

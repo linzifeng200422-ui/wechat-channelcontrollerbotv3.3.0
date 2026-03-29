@@ -111,13 +111,16 @@ class CVService:
             # [底层] Bitwise_AND 对撞重叠交集
             overlap = cv2.bitwise_and(diff_mask, green_mask)
             
-            # [If] 重叠区内存在 15~150 大小的跳变绿色矩形吗?
+            # [If] 重叠区内存在跳变绿色矩形吗?
             contours, _ = cv2.findContours(overlap, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            # v3.0.0: 根据屏幕分辨率动态计算面积阈值（基准 1080p）
+            scale = arr2.shape[1] / 1080.0
+            min_area = int(15 * scale * scale)
+            max_area = int(150 * scale * scale)
             for c in contours:
                 x, y, w, h_box = cv2.boundingRect(c)
                 area = w * h_box
-                # 微信"我"字徽章面积在主流分辨率下一般是 20 到 120 像素之间
-                if 15 <= area <= 150:
+                if min_area <= area <= max_area:
                     return True
                     
             return False
