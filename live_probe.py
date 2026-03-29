@@ -63,12 +63,12 @@ try:
   elements = driver.find_elements(By.CLASS_NAME, "android.widget.TextView")
   print(f"\n=== 直播列表页 ({len(elements)} 个 TextView) ===")
   for i, el in enumerate(elements[:15]):
-  try:
-    text = (el.text or "").strip().replace('\n', ' ')[:28]
-    res_id = el.get_attribute('resource-id') or ''
-    print(f"  {i:<4} {text:<30}{res_id}")
-  except Exception:
-    pass
+    try:
+      text = (el.text or "").strip().replace('\n', ' ')[:28]
+      res_id = el.get_attribute('resource-id') or ''
+      print(f"  {i:<4} {text:<30}{res_id}")
+    except Exception:
+      pass
 
   # 点击第一个可用的直播间（通常是列表里的第一个非标题元素）
   print("\n尝试进入第一个直播间...")
