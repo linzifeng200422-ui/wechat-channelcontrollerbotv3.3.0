@@ -37,23 +37,23 @@ try:
       discover_tabs = driver.find_elements(By.XPATH,
         "//android.widget.TextView[@text='发现' and @resource-id='com.tencent.mm:id/icon_tv']")
       if discover_tabs:
-      discover_tabs[0].click()
-      time.sleep(1)
-      print("已点击「发现」tab")
-  except Exception:
-    pass
+        discover_tabs[0].click()
+        time.sleep(1)
+        print("已点击「发现」tab")
+    except Exception:
+      pass
 
   # 点击「直播」
   try:
-  live_btn = WebDriverWait(driver, 5).until(
-    EC.element_to_be_clickable((By.XPATH, "//android.widget.TextView[@text='直播']"))
-  )
-  live_btn.click()
-  print("已点击「直播」，等待加载...")
-  time.sleep(5)  # 等直播列表加载
+    live_btn = WebDriverWait(driver, 5).until(
+      EC.element_to_be_clickable((By.XPATH, "//android.widget.TextView[@text='直播']"))
+    )
+    live_btn.click()
+    print("已点击「直播」，等待加载...")
+    time.sleep(5)  # 等直播列表加载
   except Exception as e:
-  print(f"找不到「直播」入口: {e}")
-  raise SystemExit(1)
+    print(f"找不到「直播」入口: {e}")
+    raise SystemExit(1)
 
   # 检查当前页面
   act2 = driver.current_activity
