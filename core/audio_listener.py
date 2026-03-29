@@ -12,10 +12,8 @@ from pathlib import Path
 import os
 import numpy as np
 
-try:
-    from core.emotion_text import EmotionText
-except ImportError:
-    EmotionText = None
+# EmotionText 已移除（v3.0.0），不再需要情绪标签包装
+EmotionText = None
 
 # DashScope Paraformer 文件识别 API（通过 CF Worker 中转）
 _DASHSCOPE_ASR_URL = "https://dashscope.aliyuncs.com/api/v1/services/audio/asr/transcription"
@@ -259,10 +257,7 @@ class AudioListener:
                         if text:
                             logger.info("[FunASR识别]: %s", text)
                             if self.callback:
-                                if EmotionText is not None:
-                                    self.callback(EmotionText(text, "NEUTRAL"))
-                                else:
-                                    self.callback(text)
+                                self.callback(text)
                 except Exception as e:
                     logger.error("FunASR 推断出错: %s", e, exc_info=True)
 
@@ -336,12 +331,9 @@ class AudioListener:
                     text = sentence.get("text", "").strip()
                     is_end = RecognitionResult.is_sentence_end(sentence)
                     if text and is_end:
-                        logger.info("[Cloud ASR]: %s (情绪=%s)", text, "NEUTRAL")
+                        logger.info("[Cloud ASR]: %s", text)
                         if asr_callback_ref.callback:
-                            if EmotionText is not None:
-                                asr_callback_ref.callback(EmotionText(text, "NEUTRAL"))
-                            else:
-                                asr_callback_ref.callback(text)
+                            asr_callback_ref.callback(text)
 
             def on_error(self, result):
                 # code=44 (NO_VALID_AUDIO_ERROR) 是静音时的正常行为，不计入错误

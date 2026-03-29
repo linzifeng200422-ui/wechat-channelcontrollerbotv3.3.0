@@ -284,10 +284,10 @@ class DanmuListener:
             logger.info("弹幕 [%s]: %s", username, message)
             callback(username, message)
 
-        # 防止 seen_texts 无限增长（保留最近 100 条）
-        if len(self._seen_texts) > 200:
+        # 防止 seen_texts 无限增长（保留最近 200 条，与 Watchdog 一致）
+        if len(self._seen_texts) > 300:
           # OrderedDict 有序，popitem(last=False) 移除最早的
-          while len(self._seen_texts) > 100:
+          while len(self._seen_texts) > 200:
             self._seen_texts.popitem(last=False)
 
         # OCR 扫描间隔（1 秒平衡响应速度与 CPU 负载）
