@@ -22,7 +22,8 @@ class CVService:
             if tmpl_gray is not None:
                 th, tw = tmpl_gray.shape
                 # 生成 10 级多尺度梯度 (0.5x ~ 5.0x) 等差涵盖
-                scales = np.linspace(0.5, 5.0, 10)
+                # v3.0.0: 减少到 5 级尺度，节省 50% 计算量
+                scales = np.linspace(0.5, 5.0, 5)
                 for s in scales:
                     resized = cv2.resize(tmpl_gray, (int(tw * s), int(th * s)))
                     self._cv_templates.append((s, resized))

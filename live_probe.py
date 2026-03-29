@@ -27,42 +27,42 @@ options.automation_name = 'UiAutomator2'
 
 print("连接 MuMu...")
 driver = webdriver.Remote(APPIUM_URL, options=options)
-act = driver.current_activity
-print(f"✅ 连接成功: {act}")
+try:
+  act = driver.current_activity
+  print(f"✅ 连接成功: {act}")
 
-# 如果不在发现页，先点发现 tab
-if 'LauncherUI' in act:
-  try:
-    discover_tabs = driver.find_elements(By.XPATH,
-      "//android.widget.TextView[@text='发现' and @resource-id='com.tencent.mm:id/icon_tv']")
-    if discover_tabs:
+  # 如果不在发现页，先点发现 tab
+  if 'LauncherUI' in act:
+    try:
+      discover_tabs = driver.find_elements(By.XPATH,
+        "//android.widget.TextView[@text='发现' and @resource-id='com.tencent.mm:id/icon_tv']")
+      if discover_tabs:
       discover_tabs[0].click()
       time.sleep(1)
       print("已点击「发现」tab")
   except Exception:
     pass
 
-# 点击「直播」
-try:
+  # 点击「直播」
+  try:
   live_btn = WebDriverWait(driver, 5).until(
     EC.element_to_be_clickable((By.XPATH, "//android.widget.TextView[@text='直播']"))
   )
   live_btn.click()
   print("已点击「直播」，等待加载...")
   time.sleep(5)  # 等直播列表加载
-except Exception as e:
+  except Exception as e:
   print(f"找不到「直播」入口: {e}")
-  driver.quit()
   raise SystemExit(1)
 
-# 检查当前页面
-act2 = driver.current_activity
-print(f"当前页面: {act2}")
+  # 检查当前页面
+  act2 = driver.current_activity
+  print(f"当前页面: {act2}")
 
-# 如果进入了直播列表，尝试点第一个直播间
-elements = driver.find_elements(By.CLASS_NAME, "android.widget.TextView")
-print(f"\n=== 直播列表页 ({len(elements)} 个 TextView) ===")
-for i, el in enumerate(elements[:15]):
+  # 如果进入了直播列表，尝试点第一个直播间
+  elements = driver.find_elements(By.CLASS_NAME, "android.widget.TextView")
+  print(f"\n=== 直播列表页 ({len(elements)} 个 TextView) ===")
+  for i, el in enumerate(elements[:15]):
   try:
     text = (el.text or "").strip().replace('\n', ' ')[:28]
     res_id = el.get_attribute('resource-id') or ''
@@ -70,9 +70,9 @@ for i, el in enumerate(elements[:15]):
   except Exception:
     pass
 
-# 点击第一个可用的直播间（通常是列表里的第一个非标题元素）
-print("\n尝试进入第一个直播间...")
-try:
+  # 点击第一个可用的直播间（通常是列表里的第一个非标题元素）
+  print("\n尝试进入第一个直播间...")
+  try:
   # 微信直播列表通常是 RecyclerView 里的 item
   items = driver.find_elements(By.XPATH,
     "//androidx.recyclerview.widget.RecyclerView//android.widget.FrameLayout")
@@ -86,17 +86,17 @@ try:
   else:
     print("未找到直播间列表项，等你手动点一个直播间...")
     time.sleep(10)
-except Exception as e:
+  except Exception as e:
   print(f"点击直播间失败: {e}")
   time.sleep(10)
 
-# === 直播间弹幕扫描 ===
-act3 = driver.current_activity
-print(f"\n=== 当前页面: {act3} ===")
-print("\n--- 所有 TextView ---")
-elements = driver.find_elements(By.CLASS_NAME, "android.widget.TextView")
-print(f"共 {len(elements)} 个:")
-for i, el in enumerate(elements):
+  # === 直播间弹幕扫描 ===
+  act3 = driver.current_activity
+  print(f"\n=== 当前页面: {act3} ===")
+  print("\n--- 所有 TextView ---")
+  elements = driver.find_elements(By.CLASS_NAME, "android.widget.TextView")
+  print(f"共 {len(elements)} 个:")
+  for i, el in enumerate(elements):
   try:
     text = (el.text or "").strip().replace('\n', ' ')[:40]
     res_id = el.get_attribute('resource-id') or ''
@@ -105,8 +105,8 @@ for i, el in enumerate(elements):
   except Exception:
     pass
 
-print("\n--- 容器控件 ---")
-for cls in ["android.widget.ListView", "androidx.recyclerview.widget.RecyclerView",
+  print("\n--- 容器控件 ---")
+  for cls in ["android.widget.ListView", "androidx.recyclerview.widget.RecyclerView",
             "android.widget.ScrollView", "android.view.ViewGroup"]:
   found = driver.find_elements(By.CLASS_NAME, cls)
   if found:
@@ -116,21 +116,22 @@ for cls in ["android.widget.ListView", "androidx.recyclerview.widget.RecyclerVie
       bounds = el.get_attribute('bounds') or ''
       print(f"  #{j} id={res_id}  bounds={bounds}")
 
-# 专门查找 EditText（输入框）
-print("\n--- EditText（输入框）---")
-inputs = driver.find_elements(By.CLASS_NAME, "android.widget.EditText")
-for i, el in enumerate(inputs):
+  # 专门查找 EditText（输入框）
+  print("\n--- EditText（输入框）---")
+  inputs = driver.find_elements(By.CLASS_NAME, "android.widget.EditText")
+  for i, el in enumerate(inputs):
   res_id = el.get_attribute('resource-id') or ''
   text = (el.text or "").strip()[:30]
   print(f"  #{i} id={res_id} text={text}")
 
-# 查找按钮
-print("\n--- Button ---")
-buttons = driver.find_elements(By.CLASS_NAME, "android.widget.Button")
-for i, el in enumerate(buttons):
+  # 查找按钮
+  print("\n--- Button ---")
+  buttons = driver.find_elements(By.CLASS_NAME, "android.widget.Button")
+  for i, el in enumerate(buttons):
   res_id = el.get_attribute('resource-id') or ''
   text = (el.text or "").strip()[:30]
   print(f"  #{i} id={res_id} text={text}")
 
-driver.quit()
+finally:
+  driver.quit()
 print("\n✅ 探测完成")
