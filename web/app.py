@@ -145,7 +145,6 @@ def _heartbeat_loop():
         'uptime': uptime,
         'time': time.strftime('%H:%M:%S'),
         'strategies': _strategy_switches.copy(),
-        'emotion': _vibe_tracker.get_info() if _vibe_tracker else None,
       })
 
       # 物理真机：ADB 掉线时发送专门事件并自动保护
@@ -683,7 +682,7 @@ def api_stop():
 def _api_stop_internal():
   """内部停止逻辑"""
   global _bot_running, _audio_listener, _bot_start_time, _scrcpy_proc
-  _bot_running = False
+  _bot_running.clear()
   _bot_start_time = 0
   if _audio_listener:
     try:
@@ -700,8 +699,10 @@ def _api_stop_internal():
     except Exception:
       pass
 
-  import os
-  os.system("killall -9 scrcpy SystemAudioDump 2>/dev/null")
+  import subprocess as _sp
+  # v3.0.0: 用 pkill -f 匹配进程名，仅杀掉属于自己设备的残留进程
+  _sp.run(["pkill", "-f", "scrcpy.*" + (_adb.device if _adb else "")], capture_output=True, timeout=3)
+  _sp.run(["pkill", "-f", "SystemAudioDump"], capture_output=True, timeout=3)
   logging.getLogger('__main__').info("已执行底层清理，查杀残留进程")
   socketio.emit('status', {'running': False})
 
