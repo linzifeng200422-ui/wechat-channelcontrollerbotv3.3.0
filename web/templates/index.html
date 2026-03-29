@@ -626,7 +626,7 @@
         </div>
     </div>
     <!-- Footer -->
-    <div class="footer">零感场控引擎 v2.0 · Powered by AI</div>
+    <div class="footer">零感场控引擎 v3.0.0 · Powered by AI</div>
 </div>
 
 <script>
@@ -889,6 +889,19 @@
                 if(el) el.checked = data.strategies[key];
             }
 
+            // v3.0.0: 人设选择下拉框赋值
+            if (data.persona_options) {
+                const sel = document.getElementById('cfgPersonaIndex');
+                sel.innerHTML = '';
+                data.persona_options.forEach(opt => {
+                    const o = document.createElement('option');
+                    o.value = opt.value;
+                    o.textContent = opt.label;
+                    if (opt.value === data.persona_index) o.selected = true;
+                    sel.appendChild(o);
+                });
+            }
+
             // 恢复运行状态（解决页面刷新后状态丢失）
             if (data.running) {
                 isRunning = true;
@@ -926,6 +939,7 @@
             product_info: document.getElementById('cfgProduct').value,
             reply_cooldown: parseInt(document.getElementById('cfgCooldown').value),
             guaranteed_reply_mins: parseInt(document.getElementById('cfgGuaranteed').value),
+            persona_index: parseInt(document.getElementById('cfgPersonaIndex').value),
             strategies: {
                 cmd_echo: document.getElementById('st_cmd_echo').checked,
                 jitter_delay: document.getElementById('st_jitter_delay').checked,
