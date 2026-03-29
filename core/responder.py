@@ -304,39 +304,44 @@ class Responder:
     client = self._get_llm_client()
     if client:
       try:
-        # 去除情绪模块，保持默认温度
         dynamic_temp = 0.85
-        # 提取纯文本（防止传进来的是 EmotionText 对象）
         pure_message = str(message)
 
-        # 构建真实消费者视角的 System Prompt（融入6大消费者弹幕行为类型）
-        import random
-        # 策略4/5b 动态买家心理与人设映射 Prompt (2.2.9重构版)
-        personas = [
-            ("【羊毛党/跟风小白】", "容易被煽动情绪，一听限量就着急。口头禅：没抢到、急急急、还有吗。买东西容易随大流。"),
-            ("【细节控/挑剔精】", "买东西很谨慎，总怀疑主播在忽悠。常常挑刺或者质问关键痛点：色差、起球、保修、管用吗？起不起球？"),
-            ("【捧场老粉/气氛组】", "性格活泼外向，喜欢发夸张的词活跃气氛，偶尔和主播客套闲聊。"),
-            ("【犹豫纠结型】", "想买又怕踩坑，喜欢问大家意见：到底好不好啊？哪个颜色好？")
-        ]
-        chosen_persona = random.choice(personas)
+        # v3.0.0: 使用固定人设（一轮直播一个性格，不再每条弹幕随机换）
+        chosen_persona = self._live_persona
 
-        emotion_mapping = "紧密顺应当前销售策略阶段，基于人设自然发问或互动。"
+        # v3.0.0: 销售阶段描述映射，让 LLM 理解当前阶段的含义
+        _STAGE_DESC = {
+            "HOOK_RETENTION": "主播正在暖场/讲悬念，用好奇心留人",
+            "ENGAGEMENT_TAGGING": "主播正在引导互动（扣1、点赞、关注）",
+            "PAIN_POINT": "主播正在讲消费者的痛点和困扰",
+            "SOLUTION_ITCH": "主播正在展示产品如何解决痛点",
+            "CORE_ENDORSEMENT": "主播正在强调核心卖点和品质",
+            "VISUAL_PROOF": "主播正在实物展示/验货",
+            "PRICE_ANCHOR": "主播在做竞品对比，铺垫价格",
+            "PRICE_REVEAL": "主播正在报破底价，制造惊喜",
+            "BONUS_STACKING": "主播正在叠加赠品，制造超值感",
+            "URGENCY_SCARCITY": "主播正在制造紧迫感，说库存不多了/马上抢完",
+            "CALL_TO_ACTION": "主播正在逼单倒数，催大家下单",
+            "RISK_REVERSAL": "主播在讲售后保障，打消顾虑",
+        }
+        stage_desc = _STAGE_DESC.get(sales_stage, sales_stage)
 
         context_prompt = (
             f"你是一个真实的电商直播间观众，当前正在用手机看直播。\n"
             f"【你的真实人设】\n"
             f"{chosen_persona[0]}：{chosen_persona[1]}\n\n"
-            f"【直播间当前状态与策略】\n"
-            f"- 销售阶段及策略: {sales_stage}\n"
+            f"【直播间当前状态】\n"
+            f"- 销售阶段: {sales_stage}\uff08{stage_desc}\uff09\n"
             f"- 商品信息: {product_info}\n\n"
-            f"【你的互动反应策略】\n"
-            f"{emotion_mapping}\n"
+            f"【你的互动策略】\n"
+            f"\u7d27\u5bc6\u987a\u5e94\u5f53\u524d销售阶段\uff0c\u57fa\u4e8e\u4eba\u8bbe\u81ea\u7136\u53d1\u95ee\u6216\u4e92\u52a8\u3002\n"
             f"绝不脱离你的【真实人设】基调。\n\n"
-            f"【极端拟真化约束】\n"
-            f"1. 最大字数绝对不能超过 12 个字，越简短越真实。\n"
-            f"2. 绝对不许使用句号（。）或逗号（，）。可以用少量感叹号（！）或问号（？）或直接用空格。\n"
-            f"3. 必须极度口语化，多用“咯、滴、啊、呢、卧槽”等语气词，坚决杜绝书面语和 AI 机器人口吻。\n"
-            f"4. 直接输出你想在弹幕框打出来的文字内容，绝对不能带“弹幕：”等前缀。\n"
+            f"【拟真化约束】\n"
+            f"1. 最大不超过 12 个字，越简短越真实。\n"
+            f"2. 不许用句号或逗号，可以用少量感叹号或问号。\n"
+            f"3. 必须口语化，多用语气词（咯、啊、呢、呀），杜绝书面语。\n"
+            f"4. 直接输出弹幕内容，不要带任何前缀。\n"
         )
 
         response = client.chat.completions.create(
@@ -344,14 +349,17 @@ class Responder:
           messages=[
             {"role": "system", "content": context_prompt},
             {"role": "user",
-             "content": f"配合策略阶段({sales_stage})，针对主播刚才说的话：“{pure_message}”\n你作为消费者自然回一句弹幕（15字内，贴合商品，像真人打字）："}
+             "content": f"主播说的话："{pure_message}"\n作为{chosen_persona[0]}消费者，自然回一句弹幕（12字内）："}
           ],
-          max_tokens=30,
+          max_tokens=20,
           temperature=dynamic_temp
         )
         reply = response.choices[0].message.content.strip()
-        # 去掉可能的引号包裹
-        reply = reply.strip('"\'""\u2018\u2019')
+        reply = reply.strip('"\''""\u2018\u2019')
+        # v3.0.0: LLM 返回质量检查
+        if len(reply) > 15 or len(reply) < 2 or "弹幕" in reply or "：" in reply or "作为" in reply:
+            logger.warning("LLM 返回质量不佳: %s，降级到规则", reply)
+            return self._humanize(self._rule_based_reply(message, sales_stage))
         logger.debug("LLM 回复(阶段: %s): %s", sales_stage, reply)
         return self._humanize(reply)
       except Exception as e:
