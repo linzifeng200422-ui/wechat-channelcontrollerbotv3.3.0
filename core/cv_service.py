@@ -63,7 +63,8 @@ class CVService:
 
             # 匹配阈值
             if best_val >= 0.5:
-                actual_x = best_loc[0] + best_tw // 2
+                # 左移一个气泡宽度：匹配到的是气泡右侧箭头/图标，实际点击目标在左边一个气泡位置
+                actual_x = best_loc[0] - best_tw // 2
                 actual_y = int(h * 0.5) + best_loc[1] + best_th // 2
                 return (actual_x, actual_y)
                 

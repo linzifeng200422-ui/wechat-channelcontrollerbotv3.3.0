@@ -42,18 +42,18 @@ _PIXEL_DIFF_THRESHOLD = 15
 # 针对 12 个销售阶段配置不同的弹幕冷却时间（秒）
 # key 与 SalesStage 枚举名对齐，作为「一个真实粉丝」的合理发言间隔，避免过快被判定为水军
 _STAGE_COOLDOWN_MAP = {
-    "HOOK_RETENTION": 8,        # 悬念留人（不怎么说话）
-    "ENGAGEMENT_TAGGING": 8,    # 互动打标签
-    "PAIN_POINT": 8,            # 痛点挖掘
-    "SOLUTION_ITCH": 6,         # 提供方案
-    "CORE_ENDORSEMENT": 6,      # 核心卖点
-    "VISUAL_PROOF": 6,          # 场景验货
-    "PRICE_ANCHOR": 5,          # 竞品对比
-    "PRICE_REVEAL": 5,          # 破底价
-    "BONUS_STACKING": 5,        # 赠品叠加
-    "URGENCY_SCARCITY": 4,      # 限时限量（开始活跃）
-    "CALL_TO_ACTION": 4,        # 逼单倒数（最活跃）
-    "RISK_REVERSAL": 5,         # 售后兜底
+    "HOOK_RETENTION": 5,        # 悬念留人（不怎么说话）
+    "ENGAGEMENT_TAGGING": 5,    # 互动打标签
+    "PAIN_POINT": 5,            # 痛点挖掘
+    "SOLUTION_ITCH": 4,         # 提供方案
+    "CORE_ENDORSEMENT": 4,      # 核心卖点
+    "VISUAL_PROOF": 4,          # 场景验货
+    "PRICE_ANCHOR": 3,          # 竞品对比
+    "PRICE_REVEAL": 3,          # 破底价
+    "BONUS_STACKING": 3,        # 赠品叠加
+    "URGENCY_SCARCITY": 2,      # 限时限量（开始活跃）
+    "CALL_TO_ACTION": 2,        # 逼单倒数（最活跃）
+    "RISK_REVERSAL": 3,         # 售后兜底
 }
 
 # 策略2：各阶段沉默概率（0~1），模拟真人偶尔走神不说话
@@ -575,7 +575,7 @@ class Responder:
       # 步骤1：点击气泡（把推荐文字填入输入框）
       logger.info("🫧 发现推荐气泡！ -> 坐标 (%d, %d)，点击填入...", pos[0], pos[1])
       self.adb.tap(pos[0], pos[1])
-      time.sleep(1.0)
+      time.sleep(0.6)
 
       # 步骤2：OCR 找「发送/发表」按钮
       img_after_bubble = self.adb.screenshot()
@@ -591,7 +591,7 @@ class Responder:
       # 步骤3：点击发送
       img_before_send = self.adb.screenshot()
       self.adb.tap(send_pos[0], send_pos[1])
-      time.sleep(0.5)
+      time.sleep(0.3)
 
       # 步骤4：CV 验证是否发送成功（绿色标记跳变）
       img_after_send = self.adb.screenshot()
@@ -670,7 +670,7 @@ class Responder:
 
     # 步骤 1: 点击「聊一聊」
     self.adb.tap(chat_pos[0], chat_pos[1])
-    time.sleep(1.0)  # 等待输入框和键盘弹出（从1.5s优化）
+    time.sleep(0.6)  # 等待输入框和键盘弹出（从1.0s优化）
 
     # 步骤 2: 验证输入框是否弹出
     img_after_chat = self.adb.screenshot()
@@ -682,7 +682,7 @@ class Responder:
     if not self.adb.input_text(reply_text):
       logger.warning("⚠️ input_text 返回失败")
       return False
-    time.sleep(0.5)
+    time.sleep(0.3)
 
     # 【仅此 1 道防遮挡 BACK】粘贴完毕后，收起键盘，确保露出发言/发送按钮供下一阶段 OCR
     _safe_back("防遮挡：粘贴完毕后收键盘")
@@ -733,14 +733,14 @@ class Responder:
     """
     # 步骤 1: 点击「聊一聊」
     self.adb.tap(chat_pos[0], chat_pos[1])
-    time.sleep(1.5)
+    time.sleep(0.8)
     logger.debug("模拟器路线：跳过聊一聊弹出检查，直接进入粘贴步骤")
 
     # 步骤 2: 调用 UIA2 剪贴板粘贴文字
     if not self.adb.input_text(reply_text):
       logger.warning("⚠️ input_text 返回失败")
       return False
-    time.sleep(0.5)
+    time.sleep(0.3)
 
     # 步骤 3: 点击「发送」按钮
     img_with_input = self.adb.screenshot()
@@ -881,7 +881,7 @@ class Responder:
                         self._daily_count, self.DAILY_SEND_LIMIT)
             # 85% 概率额外点击一个官方推荐气泡（模拟真人浏览习惯）
             if random.random() < 0.85:
-              time.sleep(random.uniform(1.0, 2.0))  # 缩短气泡延迟
+              time.sleep(random.uniform(0.5, 1.0))  # 缩短气泡延迟
               try:
                 self._try_click_suggestion()
               except Exception as e:
