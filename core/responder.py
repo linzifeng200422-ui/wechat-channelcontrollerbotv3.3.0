@@ -343,6 +343,9 @@ class Responder:
             f"【你的互动策略】\n"
             f"\u7d27\u5bc6\u987a\u5e94\u5f53\u524d销售阶段\uff0c\u57fa\u4e8e\u4eba\u8bbe\u81ea\u7136\u53d1\u95ee\u6216\u4e92\u52a8\u3002\n"
             f"绝不脱离你的【真实人设】基调。\n\n"
+            f"【判断规则】\n"
+            f"如果主播说的话不需要回复（如简短确认、过渡语句、无关内容），只输出 SKIP。\n"
+            f"只有当内容有明确回复价值时（提问、介绍卖点、报价格、制造紧迫感等），才输出弹幕。\n\n"
             f"【拟真化约束】\n"
             f"1. 最大不超过 12 个字，越简短越真实。\n"
             f"2. 不许用句号或逗号，可以用少量感叹号或问号。\n"
@@ -355,13 +358,17 @@ class Responder:
           messages=[
             {"role": "system", "content": context_prompt},
             {"role": "user",
-             "content": f"主播说的话：\u201c{pure_message}\u201d\n作为{chosen_persona[0]}消费者，自然回一句弹幕（12字内）："}
+             "content": f"主播说的话：\u201c{pure_message}\u201d\n作为{chosen_persona[0]}消费者，自然回一句弹幕（12字内），或输出 SKIP："}
           ],
           max_tokens=20,
           temperature=dynamic_temp
         )
         reply = response.choices[0].message.content.strip()
         reply = reply.strip('"\'\u201c\u201d\u2018\u2019')
+        # v3.2.0: LLM 判断跳过
+        if reply.upper() == "SKIP":
+          logger.debug("LLM 判断跳过，无需回复: %s", pure_message[:30])
+          return ""
         # v3.0.0: LLM 返回质量检查
         if len(reply) > 15 or len(reply) < 2 or "弹幕" in reply or "：" in reply or "作为" in reply:
             logger.warning("LLM 返回质量不佳: %s，降级到规则", reply)
