@@ -283,14 +283,14 @@ class AudioListener:
         不积攒不等待。DashScope 回调中实时输出识别结果。
         WebSocket 断开自动重连，连续失败 5 次降级到本地 FunASR。
         """
-        logger.info("语音推断线程已启动 (阿里百炼 Paraformer 持续流式推送)。")
+        logger.info("语音推断线程已启动 (持续流式推送)。")
 
         # 导入 dashscope SDK
         try:
             import dashscope
             from dashscope.audio.asr import Recognition, RecognitionCallback, RecognitionResult
         except ImportError:
-            logger.error("未安装 dashscope SDK，请运行: pip install dashscope")
+            logger.error("未安装语音识别 SDK，请运行: pip install dashscope")
             logger.info("自动降级到本地 FunASR...")
             self._init_asr_model()
             if self.model is not None:
@@ -790,7 +790,7 @@ class AudioListener:
 
         # 根据 ASR 引擎选择推断消费者线程
         if self.asr_engine == "cloud":
-            logger.info("ASR 引擎: 阿里百炼 DashScope 云端 API")
+            logger.info("ASR 引擎: 云端语音识别 API")
             self.process_thread = threading.Thread(
                 target=self._process_audio_thread_cloud, daemon=True, name="Cloud-ASR-Inference"
             )

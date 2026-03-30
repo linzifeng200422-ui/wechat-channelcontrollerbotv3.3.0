@@ -252,7 +252,7 @@ class Responder:
       return None
 
     if self._client is None or self._cached_api_key != current_key:
-      logger.info("动态初始化或重建 LLM 客户端: [%s]", self.config.LLM_MODEL)
+      logger.info("动态初始化或重建 AI 客户端")
       self._client = OpenAI(api_key=current_key, base_url=self.config.LLM_API_BASE)
       self._cached_api_key = current_key
 
