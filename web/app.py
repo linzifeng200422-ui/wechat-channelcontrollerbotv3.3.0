@@ -474,12 +474,11 @@ def _api_start_internal(data):
           'msg': f'零音频输入，触发挂机驻场话术: {reply}'
         })
       else:
-        # 拼接最近的 ASR 文本作为上下文
-        context = " ".join([str(c) for c in context_list])
-
+        # 只取最新一段 ASR 文本给 LLM，不要拼接历史（避免旧内容主导回复）
+        latest = str(context_list[-1]) if context_list else ""
         reply = _responder.generate_reply(
           username="主播",  # 必须写主播，千万不能传 BOT_NICKNAME，否则会被 Responder 过滤掉
-          message=context,
+          message=latest,
           sales_stage=stage,
         )
 
