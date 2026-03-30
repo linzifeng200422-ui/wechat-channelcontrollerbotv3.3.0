@@ -524,16 +524,12 @@ def _api_start_internal(data):
     # 更新销售阶段
     _sales_strategy.update_from_asr(text)
 
-    # 冷却检查
-    now = time.time()
-    cooldown = _STAGE_COOLDOWN_MAP.get(stage, _app_config.REPLY_COOLDOWN)
-    if now - last_reply_time[0] >= cooldown:
-      last_reply_time[0] = now
-      threading.Thread(
-        target=try_send_reply,
-        args=(stage, list(_recent_sentences)),
-        daemon=True
-      ).start()
+    # v3.2.0: 每条 ASR 都过 LLM，由模型判断是否回复
+    threading.Thread(
+      target=try_send_reply,
+      args=(stage, [stripped_text] if stripped_text else []),
+      daemon=True
+    ).start()
 
   def run_bot():
     global _bot_running, _bot_start_time
