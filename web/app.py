@@ -79,9 +79,27 @@ _recent_sentences = deque(maxlen=5)
 
 class SocketIOLogHandler(logging.Handler):
   """将日志推送到前端 WebSocket，并根据内容附加类型标签"""
+  # 需要隐藏的技术关键词（防破解：ASR/ADB/OCR/CV 内部实现）
+  _HIDE_KEYWORDS = [
+    'FunASR', 'funasr', 'paraformer', 'DashScope', 'dashscope',
+    'ASR', '语音识别', '语音推断', '推断线程', '推断 %.1fs',
+    'adb ', 'ADB', 'adb_', 'scrcpy', 'MuMu', 'uiautomator', 'uia2',
+    'UIA2', 'APK', 'apk', '安装必要组件', '设备类型',
+    'EasyOCR', 'easyocr', 'OCR', 'ocr_',
+    'cv_service', 'CV', '模板匹配', '气泡', '坐标偏移', 'verify_sent',
+    '声卡', '音频采集', '音频输入', '音频输出', 'sounddevice', 'soundcard',
+    'WASAPI', 'ScreenCaptureKit', 'sck 引擎', 'scrcpy 引擎',
+    '引擎', '音频引擎',
+  ]
+
   def emit(self, record):
     try:
       msg = self.format(record)
+      # 隐藏技术细节日志（ERROR 除外，错误信息仍需展示）
+      if record.levelname != 'ERROR':
+        for _kw in self._HIDE_KEYWORDS:
+          if _kw in msg:
+            return  # 静默跳过，不推送到前端
       # 自动标记日志类型供前端着色
       log_type = "info"
       if "发送弹幕" in msg or "弹幕发送成功" in msg:
