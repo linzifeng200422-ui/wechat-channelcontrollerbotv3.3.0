@@ -6,12 +6,12 @@ from utils.logger import setup_logger
 
 logger = setup_logger(__name__)
 
-# ====== 默认值区域（内置 API Key，客户零配置即可使用） ======
-_HARDCODED_LLM_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-_HARDCODED_LLM_API_KEY = "sk-c9a9e3f8d0ed45d89693f15bbf9a53ea"
-_HARDCODED_LLM_MODEL = "qwen-plus"
-_HARDCODED_ASR_API_KEY = "sk-c9a9e3f8d0ed45d89693f15bbf9a53ea"
-_HARDCODED_ASR_ENGINE = "cloud"  # cloud = 阿里百炼 DashScope Paraformer API, local = 本地 FunASR
+# ====== 默认值区域 ======
+_HARDCODED_LLM_API_BASE = ""   # 需在 .env 中配置
+_HARDCODED_LLM_API_KEY = ""    # 需在 .env 中配置
+_HARDCODED_LLM_MODEL = ""      # 需在 .env 中配置
+_HARDCODED_ASR_API_KEY = ""    # 需在 .env 中配置
+_HARDCODED_ASR_ENGINE = "cloud"
 
 
 class AppConfig:
