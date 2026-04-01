@@ -492,6 +492,8 @@
                     <select id="cfgAdb" class="form-control" style="font-size:12px; padding:6px 10px; width: 170px; cursor:pointer;" onchange="saveConfigDebounced()">
                         <option value="">⏳ 扫描中...</option>
                     </select>
+                    <input type="hidden" id="cfgDeviceType" value="auto">
+                    <input type="hidden" id="cfgIosIp" value="">
                 </div>
             </div>
             <!-- 设备详情区域（检测到设备后自动展示） -->
@@ -966,6 +968,8 @@
         // 收集配置
         const configParams = {
             adb_device: document.getElementById('cfgAdb').value,
+            device_type: document.getElementById('cfgDeviceType').value || 'auto',
+            ios_wifi_ip: document.getElementById('cfgIosIp').value,
             bot_nickname: document.getElementById('cfgNickname').value,
             bot_persona: document.getElementById('cfgPersona').value,
             product_info: document.getElementById('cfgProduct').value,
