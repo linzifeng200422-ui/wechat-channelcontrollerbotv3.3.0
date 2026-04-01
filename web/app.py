@@ -579,7 +579,7 @@ def _api_start_internal(data):
         import time as _t
         _t.sleep(1)
 
-        # iOS: 文件监视器替代 AudioListener — 直接调 ASR，不创建 AudioListener 实例
+        # iOS: 文件监视器 — 用 dashscope SDK 做文件级 ASR
         def _ios_audio_watcher():
           import os as _os
           import glob as _glob
@@ -587,7 +587,20 @@ def _api_start_internal(data):
           _os.makedirs(_ios_dir, exist_ok=True)
           _processed = set()
           logging.getLogger('__main__').info("🎧 iOS 音频监视器启动: %s", _ios_dir)
-          _asr_engine = _app_config.ASR_ENGINE
+
+          # 预热 dashscope ASR
+          _asr_ready = False
+          try:
+            import dashscope
+            from dashscope.audio.asr import Transcription as _ASR
+            _asr_key = _app_config.ASR_API_KEY or _app_config.LLM_API_KEY
+            dashscope.api_key = _asr_key
+            _asr_ready = True
+            logging.getLogger('__main__').info("🎧 DashScope ASR SDK 就绪")
+          except ImportError:
+            logging.getLogger('__main__').error("❌ dashscope 未安装: pip install dashscope")
+          except Exception as _e:
+            logging.getLogger('__main__').error("❌ ASR 初始化失败: %s", _e)
 
           while _bot_running.is_set():
             try:
@@ -595,34 +608,31 @@ def _api_start_internal(data):
               for wf in new_files[-3:]:  # 只处理最新 3 个，避免积压
                 _processed.add(wf)
                 _text = None
-                try:
-                  if _asr_engine == "cloud":
-                    # 直接调 dashscope ASR（用 requests，不走 AudioListener）
-                    import requests as _rq
-                    _asr_key = _app_config.ASR_API_KEY or _app_config.LLM_API_KEY
-                    _dashscope_url = "https://dashscope.aliyuncs.com/api/v1/services/audio/asr/transcription"
-                    with open(wf, 'rb') as f:
-                      _resp = _rq.post(
-                        _dashscope_url,
-                        headers={"Authorization": f"Bearer {_asr_key}", "Content-Type": "audio/wav"},
-                        data=f.read(),
-                        timeout=15,
-                      )
-                    if _resp.ok:
-                      _data = _resp.json()
-                      _results = _data.get("output", {}).get("results", [])
-                      if _results:
-                        _text = _results[0].get("transcription", "").strip()
-                  else:
-                    # Whisper local
-                    import subprocess as _sp2
-                    _whisper_cmd = ["whisper", wf, "--model", "small", "--language", "zh", "--output_format", "txt", "--output_dir", "/tmp/whisper_out"]
-                    _sp2.run(_whisper_cmd, capture_output=True, timeout=30)
-                    _txt_path = f"/tmp/whisper_out/{_os.path.basename(wf).replace('.wav', '.txt')}"
-                    if _os.path.exists(_txt_path):
-                      _text = open(_txt_path).read().strip()
-                except Exception as _e:
-                  logging.getLogger('__main__').debug("iOS ASR 异常: %s", _e)
+
+                if _asr_ready:
+                  try:
+                    import dashscope
+                    from dashscope.audio.asr import Transcription as _ASR
+                    # 文件识别 — 将本地文件转为 file:// URL
+                    task_response = _ASR.call(
+                      model='paraformer-v2',
+                      file_urls=[f'file://{wf}'],
+                      language_hints=['zh'],
+                    )
+                    if task_response.status_code == 200:
+                      # 轮询结果
+                      import time as _t2
+                      task_id = task_response.output['task_id']
+                      for _ in range(30):  # 最多等 30 秒
+                        _t2.sleep(1)
+                        result = _ASR.fetch(task_id)
+                        if result.status_code == 200 and result.output.get('results'):
+                          _text = result.output['results'][0].get('transcription', '').strip()
+                          break
+                        elif result.output.get('task_status') == 'FAILED':
+                          break
+                  except Exception as _e:
+                    logging.getLogger('__main__').debug("iOS ASR 异常: %s", _e)
 
                 if _text and len(_text) > 1:
                   logging.getLogger('__main__').info("🎧 iOS ASR: %s", _text[:60])
