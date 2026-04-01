@@ -9,7 +9,8 @@ import gc
 
 from utils.logger import setup_logger
 from config.settings import AppConfig
-from core.adb_controller import ADBController
+from core.device_factory import DeviceController
+from core.adb_controller import ADBController  # 保留用于兼容
 from core.listener import DanmuListener
 from core.responder import Responder
 from core.audio_listener import AudioListener
@@ -77,11 +78,24 @@ def main():
     app_config = AppConfig.from_env()
 
     # 1. 初始化所有共享组件 (单例)
+    # 自动检测设备类型: iOS (WDA) 或 Android (ADB)
     try:
-        adb = ADBController(config=app_config)
+        device = DeviceController(mode="auto", config=app_config)
+        logger.info("📱 设备类型: %s", device.device_type)
     except Exception as e:
-        logger.error("ADB 初始化失败，可能模拟器未开启: %s", e)
+        logger.error("设备初始化失败: %s", e)
         sys.exit(1)
+
+    # iOS 模式下启动音频录制（替代 scrcpy）
+    if device.is_ios:
+        logger.info("🎧 启动 iOS 音频录制通道...")
+        if device.start_ios_audio(chunk_seconds=5):
+            logger.info("✅ iOS 音频录制已启动")
+        else:
+            logger.warning("⚠️ iOS 音频录制启动失败，ASR 功能不可用")
+
+    # adb 变量保留名称兼容 responder，实际可能是 iOS 控制器
+    adb = device
 
     # 预热全局 OCR 服务（所有模块共享同一个 reader）
     logger.info("预热全局 EasyOCR 模型...")
@@ -171,27 +185,37 @@ def main():
                     new_th.start()
                     threads[t_name] = (new_th, func)
 
-            # C. 监控 ADB 离线自动断线重连
+            # C. 监控设备离线自动断线重连
             if not adb.is_alive():
-                logger.error("Watchdog: 检测到 ADB 离线！准备触发断线重连！(%d/5次重试)", consecutive_adb_failures + 1)
+                logger.error("Watchdog: 检测到设备离线！准备触发断线重连！(%d/5次重试)", consecutive_adb_failures + 1)
                 consecutive_adb_failures += 1
                 try:
-                    # 尝试强制重启 ADB 服务
-                    import subprocess
-                    subprocess.run(["adb", "kill-server"], timeout=5)
-                    subprocess.run(["adb", "start-server"], timeout=10)
-                    subprocess.run(["adb", "connect", adb.device], timeout=10)
-                    
-                    if adb.is_alive():
-                        logger.info("Watchdog: ADB 重连恢复成功 ✅")
-                        consecutive_adb_failures = 0
-                        # 重连后清理 UIA2 session 以便能够恢复粘贴
-                        adb._kill_uia2_server()
+                    if device.is_ios:
+                        # iOS: WDA 重连 — 重新扫描
+                        from core.apple_device_controller import scan_wda_on_wifi
+                        found = scan_wda_on_wifi(timeout=3.0)
+                        if found:
+                            logger.info("Watchdog: 重新发现 iOS 设备 %s", found[0])
+                            device._impl._connect(found[0])
+                            if adb.is_alive():
+                                logger.info("Watchdog: iOS WDA 重连成功 ✅")
+                                consecutive_adb_failures = 0
+                    else:
+                        # Android: 原有 ADB 重连逻辑
+                        import subprocess
+                        subprocess.run(["adb", "kill-server"], timeout=5)
+                        subprocess.run(["adb", "start-server"], timeout=10)
+                        subprocess.run(["adb", "connect", adb.device], timeout=10)
+
+                        if adb.is_alive():
+                            logger.info("Watchdog: ADB 重连恢复成功 ✅")
+                            consecutive_adb_failures = 0
+                            adb._kill_uia2_server()
                 except Exception as e:
-                    logger.error("Watchdog: ADB 断线自动恢复失败: %s", e)
-                
+                    logger.error("Watchdog: 设备断线自动恢复失败: %s", e)
+
                 if consecutive_adb_failures > 5:
-                    logger.critical("ADB 连续重连失败 5 次！请人工介入检查手机或模拟器！")
+                    logger.critical("设备连续重连失败 5 次！请人工介入检查！")
             else:
                 consecutive_adb_failures = 0
 
@@ -199,6 +223,9 @@ def main():
         logger.info("收到中止信号，正在关闭系统中...")
         audio_listener.stop_listening()
         danmu_listener.stop_listening()
+        if device.is_ios:
+            device.stop_ios_audio()
+        device.cleanup()
         time.sleep(1)
         logger.info("系统安全退出")
 
