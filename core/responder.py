@@ -999,8 +999,12 @@ class Responder:
 
       # 所有尝试均失败
       logger.error("❌ 弹幕发送失败（已重试），放弃: %s", reply_text[:20])
-      # 真机上仅在键盘弹出时才按 BACK；模拟器上用 tap 空白区清理残留
-      if self.adb.is_physical_device:
+      # 清理残留
+      if is_ios:
+        img = self.adb.screenshot()
+        if img:
+          self.adb.tap(img.size[0] // 2, int(img.size[1] * 0.25))
+      elif self.adb.is_physical_device:
         try:
           import subprocess as _sp
           _ime = _sp.check_output(['adb', '-s', self.adb.device, 'shell', 'dumpsys', 'input_method'], timeout=1.5).decode()
