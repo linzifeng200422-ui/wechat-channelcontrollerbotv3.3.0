@@ -101,7 +101,53 @@ class DanmuListener:
       self._reader = self._ocr_service.get_reader()
       logger.info("获取全局共享 OCR 服务完成")
 
-  def _report(self, msg):
+  @property
+  def _is_ios(self):
+    """判断当前是否为 iOS 设备"""
+    return getattr(self.adb, 'device_type', None) == 'ios' or \
+           (hasattr(self.adb, '_impl') and hasattr(self.adb._impl, '_client'))
+
+  def _screenshot(self):
+    """统一截图接口 — 自动选择 ADB 或 WDA"""
+    return self.adb.screenshot()
+
+  def _ocr_text_boxes(self, img):
+    """
+    统一 OCR 接口 — iOS 用 Vision，Android 用 EasyOCR
+    返回统一格式: [(text, confidence, center_x, center_y, bbox), ...]
+    """
+    if self._is_ios and hasattr(self.adb, 'ocr_with_vision'):
+      # iOS: Vision Framework 原生 OCR（更快更准）
+      vision_results = self.adb.ocr_with_vision()
+      if vision_results:
+        return [
+          (r["text"], 0.9, r["center_x"], r["center_y"], (r["x"], r["y"], r["x"]+r["w"], r["y"]+r["h"]))
+          for r in vision_results
+        ]
+
+    # 降级: EasyOCR（Android 或 iOS Vision 不可用时）
+    img_array = np.array(img)
+    return self._ocr_service.readtext_safe(img_array)
+
+  def _ocr_scan_region(self, img, y_start_ratio=0.5, conf_threshold=0.3):
+    """统一区域扫描接口"""
+    if self._is_ios and hasattr(self.adb, 'ocr_with_vision'):
+      # iOS Vision: 全屏 OCR 后过滤区域
+      h = img.height
+      y_start = int(h * y_start_ratio)
+      vision_results = self.adb.ocr_with_vision()
+      if vision_results:
+        results = []
+        for r in vision_results:
+          if r["center_y"] >= y_start and r["text"].strip():
+            results.append((
+              r["text"], 0.9, r["center_x"], r["center_y"],
+              (r["x"], r["y"], r["x"]+r["w"], r["y"]+r["h"])
+            ))
+        return results
+
+    # 降级: EasyOCR
+    return self._ocr_service.scan_region(img, y_start_ratio=y_start_ratio, conf_threshold=conf_threshold)
     """内部辅助：同时输出 logger 和 on_status 回调"""
     logger.info(msg)
     if self._on_status:
@@ -129,7 +175,7 @@ class DanmuListener:
 
       # 1. 尝试截图
       try:
-        img = self.adb.screenshot()
+        img = self._screenshot()
       except Exception as e:
         reason = f"截图异常: {str(e)[:60]}"
         self._report(f"❌ 探测失败 - {reason}")
@@ -143,9 +189,9 @@ class DanmuListener:
           time.sleep(retry_interval)
         continue
 
-      # 2. 调用全局 OCR 服务只扫描屏幕下半部（y_start_ratio=0.5）
+      # 2. 调用统一 OCR 接口扫描屏幕下半部
       try:
-        results = self._ocr_service.scan_region(img, y_start_ratio=0.5, conf_threshold=0.3)
+        results = self._ocr_scan_region(img, y_start_ratio=0.5, conf_threshold=0.3)
       except Exception as e:
         reason = f"OCR 引擎异常: {str(e)[:60]}"
         self._report(f"❌ 探测失败 - {reason}")
@@ -205,8 +251,8 @@ class DanmuListener:
     失败返回 None
     """
     try:
-      # 1. ADB 截图
-      img = self.adb.screenshot()
+      # 1. 截图（ADB 或 WDA）
+      img = self._screenshot()
       if img is None:
         raise RuntimeError("截图失败")
 
@@ -214,9 +260,21 @@ class DanmuListener:
       x1, y1, x2, y2 = self._dynamic_danmu_region
       crop = img.crop((x1, y1, x2, y2))
 
-      # 3. OCR 识别（通过 OCR 单例的 readtext_safe 走并发锁保护）
+      # 3. OCR 识别（iOS 走 Vision，Android 走 EasyOCR）
       img_array = np.array(crop)
-      results = self._ocr_service.readtext_safe(img_array)
+      if self._is_ios and hasattr(self.adb, 'ocr_with_vision'):
+        # iOS: 对裁剪区域做 Vision OCR
+        vision_results = self.adb.ocr_with_vision()
+        # 转换为 EasyOCR 兼容格式
+        results = []
+        for r in (vision_results or []):
+          # 只取弹幕区域内的文字
+          if x1 <= r["center_x"] <= x2 and y1 <= r["center_y"] <= y2:
+            results.append((None, r["text"], 0.9))
+        # 转为 readtext 格式: (bbox, text, confidence)
+        results = [((0,0,0,0), r[1], r[2]) for r in results]
+      else:
+        results = self._ocr_service.readtext_safe(img_array)
 
       # 4. 提取文本
       comments = []
