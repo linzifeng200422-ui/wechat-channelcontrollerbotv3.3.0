@@ -579,7 +579,7 @@ def _api_start_internal(data):
         import time as _t
         _t.sleep(1)
 
-        # iOS: 文件监视器替代 AudioListener
+        # iOS: 文件监视器替代 AudioListener — 直接调 ASR，不创建 AudioListener 实例
         def _ios_audio_watcher():
           import os as _os
           import glob as _glob
@@ -587,23 +587,58 @@ def _api_start_internal(data):
           _os.makedirs(_ios_dir, exist_ok=True)
           _processed = set()
           logging.getLogger('__main__').info("🎧 iOS 音频监视器启动: %s", _ios_dir)
+          _asr_engine = _app_config.ASR_ENGINE
+
           while _bot_running.is_set():
             try:
-              for wf in sorted(_glob.glob(f"{_ios_dir}/chunk_*.wav")):
-                if wf not in _processed:
-                  _processed.add(wf)
-                  # 对 WAV 做 ASR
-                  try:
-                    from core.audio_listener import AudioListener as _AL
-                    _tmp_listener = _AL(device_serial="ios", asr_engine=_app_config.ASR_ENGINE, app_config=_app_config)
-                    _text = _tmp_listener._asr_single_file(wf)
-                    if _text:
-                      handle_audio(_text)
-                  except Exception:
-                    pass
-              _t.sleep(2)
+              new_files = sorted([f for f in _glob.glob(f"{_ios_dir}/chunk_*.wav") if f not in _processed])
+              for wf in new_files[-3:]:  # 只处理最新 3 个，避免积压
+                _processed.add(wf)
+                _text = None
+                try:
+                  if _asr_engine == "cloud":
+                    # 直接调 dashscope ASR（用 requests，不走 AudioListener）
+                    import requests as _rq
+                    _asr_key = _app_config.ASR_API_KEY or _app_config.LLM_API_KEY
+                    _dashscope_url = "https://dashscope.aliyuncs.com/api/v1/services/audio/asr/transcription"
+                    with open(wf, 'rb') as f:
+                      _resp = _rq.post(
+                        _dashscope_url,
+                        headers={"Authorization": f"Bearer {_asr_key}", "Content-Type": "audio/wav"},
+                        data=f.read(),
+                        timeout=15,
+                      )
+                    if _resp.ok:
+                      _data = _resp.json()
+                      _results = _data.get("output", {}).get("results", [])
+                      if _results:
+                        _text = _results[0].get("transcription", "").strip()
+                  else:
+                    # Whisper local
+                    import subprocess as _sp2
+                    _whisper_cmd = ["whisper", wf, "--model", "small", "--language", "zh", "--output_format", "txt", "--output_dir", "/tmp/whisper_out"]
+                    _sp2.run(_whisper_cmd, capture_output=True, timeout=30)
+                    _txt_path = f"/tmp/whisper_out/{_os.path.basename(wf).replace('.wav', '.txt')}"
+                    if _os.path.exists(_txt_path):
+                      _text = open(_txt_path).read().strip()
+                except Exception as _e:
+                  logging.getLogger('__main__').debug("iOS ASR 异常: %s", _e)
+
+                if _text and len(_text) > 1:
+                  logging.getLogger('__main__').info("🎧 iOS ASR: %s", _text[:60])
+                  handle_audio(_text)
+
+              # 清理旧文件，保留最新 20 个
+              all_files = sorted(_glob.glob(f"{_ios_dir}/chunk_*.wav"))
+              if len(all_files) > 30:
+                for old in all_files[:len(all_files)-20]:
+                  try: _os.remove(old)
+                  except: pass
+                  _processed.discard(old)
+
             except Exception:
-              _t.sleep(3)
+              pass
+            time.sleep(5)
 
         _watcher_thread = threading.Thread(target=_ios_audio_watcher, daemon=True)
         _watcher_thread.start()
