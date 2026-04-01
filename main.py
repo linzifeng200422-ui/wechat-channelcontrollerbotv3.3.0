@@ -121,11 +121,37 @@ def main():
         # iOS 模式：跳过 scrcpy，音频由 DeviceController.start_ios_audio() 录制
         # AudioListener 监听 iOS 音频碎片目录
         def run_ios_audio_watcher():
-            """监控 iOS 音频碎片目录，将新 WAV 送入 ASR"""
+            """监控 iOS 音频碎片目录，将 WAV 转文字后送入 asr_text_queue"""
             import glob
             ios_audio_dir = "/tmp/ios_audio_chunks"
             os.makedirs(ios_audio_dir, exist_ok=True)
             processed = set()
+
+            # iOS WAV 文件 ASR（懒加载 FunASR 模型，首次转写时加载）
+            _funasr_model = None
+
+            def _transcribe_with_funasr(wav_path):
+                """FunASR 离线转写单个 WAV 文件"""
+                nonlocal _funasr_model
+                try:
+                    if _funasr_model is None:
+                        from funasr import AutoModel
+                        logger.info("FunASR 首次加载 paraformer-zh 模型...")
+                        _funasr_model = AutoModel(
+                            model="paraformer-zh",
+                            vad_model="fsmn-vad",
+                            punc_model="ct-punc",
+                            log_level="ERROR",
+                            disable_update=True,
+                        )
+                        logger.info("FunASR 模型加载完成")
+                    res = _funasr_model.generate(input=wav_path, batch_size_s=60, disable_pbar=True)
+                    if res and len(res) > 0:
+                        return res[0].get("text", "").strip()
+                except Exception as e:
+                    logger.error("FunASR 转写失败: %s", e)
+                return ""
+
             logger.info("🎧 iOS 音频监视器启动，监听: %s", ios_audio_dir)
 
             while True:
@@ -134,11 +160,14 @@ def main():
                     for wf in wav_files:
                         if wf not in processed:
                             processed.add(wf)
-                            # 将 WAV 文件路径放入队列，让 strategy 线程做 ASR
-                            try:
-                                asr_text_queue.put(wf, timeout=1)
-                            except queue.Full:
-                                pass
+                            # 先做 ASR 转写，再把文字放入队列
+                            text = _transcribe_with_funasr(wf)
+                            if text:
+                                logger.info("[iOS ASR]: %s", text)
+                                try:
+                                    asr_text_queue.put(text, timeout=1)
+                                except queue.Full:
+                                    pass
                     time.sleep(1)
                 except Exception as e:
                     logger.error("iOS 音频监视异常: %s", e)
