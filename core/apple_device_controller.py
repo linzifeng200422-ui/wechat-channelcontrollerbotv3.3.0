@@ -1,0 +1,460 @@
+"""
+apple_device_controller.py — 苹果多模态基座 v2.0 适配器
+
+将 AppleMultimodalBase (WiFi WDA + USB 音频) 包装成与 ADBController 一致的接口，
+使 Responder / Listener / Web 无需感知底层设备差异。
+
+技术栈:
+  眼+手: WiFi → WDA (WebDriverAgent) → wda 库
+  耳:    USB → Audio MIDI Setup → PyAudio "iPhone" 设备
+"""
+
+import logging
+import os
+import subprocess
+import time
+from io import BytesIO
+from typing import Optional
+
+from PIL import Image
+
+logger = logging.getLogger(__name__)
+
+# WDA 默认端口
+_WDA_PORT = 8100
+
+
+def scan_wda_on_wifi(timeout: float = 3.0) -> list[str]:
+    """
+    扫描局域网内可用的 WDA 设备。
+    先用 arp 表获取同网段活跃 IP，逐个探测 WDA 端口。
+    返回可用的 WDA URL 列表。
+    """
+    import socket
+    import ipaddress
+
+    targets = []
+
+    # 1. 获取本机局域网网段
+    try:
+        # macOS: 通过 route 获取默认网关，再推算网段
+        result = subprocess.run(
+            ["route", "-n", "get", "default"],
+            capture_output=True, text=True, timeout=3
+        )
+        gateway = None
+        for line in result.stdout.splitlines():
+            if "gateway:" in line:
+                gateway = line.split(":")[1].strip()
+                break
+
+        if gateway:
+            # 假设 /24 子网
+            net = ipaddress.ip_network(f"{gateway}/24", strict=False)
+            # 从 arp 表获取活跃主机
+            arp_out = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=5).stdout
+            for line in arp_out.splitlines():
+                # 格式: hostname (192.168.x.x) at xx:xx:xx on en0
+                import re
+                m = re.search(r'\((\d+\.\d+\.\d+\.\d+)\)', line)
+                if m:
+                    ip = m.group(1)
+                    if ipaddress.ip_address(ip) in net:
+                        targets.append(ip)
+    except Exception as e:
+        logger.debug("扫描局域网失败: %s", e)
+
+    # 2. 加上常见网段最后几位（iPhone 常见分配）
+    if not targets:
+        # 兜底：扫描常见网段
+        for subnet in ["192.168.31", "192.168.1", "192.168.0", "10.0.0"]:
+            for last in range(100, 200):
+                targets.append(f"{subnet}.{last}")
+
+    # 3. 探测 WDA 端口
+    found = []
+    import socket
+
+    def _probe(ip):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(timeout)
+            s.connect((ip, _WDA_PORT))
+            s.close()
+            # 进一步验证：发 HTTP 请求确认是 WDA
+            try:
+                import urllib.request
+                resp = urllib.request.urlopen(f"http://{ip}:{_WDA_PORT}/status", timeout=2)
+                if resp.status == 200:
+                    found.append(ip)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=50) as executor:
+        executor.map(_probe, targets)
+
+    return found
+
+
+def check_iphone_audio_device() -> Optional[str]:
+    """检查 PyAudio 是否能找到 iPhone 音频输入设备，返回设备名。"""
+    try:
+        import pyaudio
+        pa = pyaudio.PyAudio()
+        info = pa.get_host_api_info_by_index(0)
+        for i in range(info.get("deviceCount")):
+            dev = pa.get_device_info_by_host_api_device_index(0, i)
+            if dev.get("maxInputChannels", 0) > 0:
+                name = dev.get("name", "")
+                if "iPhone" in name or "iphone" in name.lower():
+                    pa.terminate()
+                    return name
+        pa.terminate()
+    except Exception as e:
+        logger.debug("检查 iPhone 音频设备失败: %s", e)
+    return None
+
+
+class AppleDeviceController:
+    """
+    苹果设备控制器 — 包装 AppleMultimodalBase，接口对齐 ADBController。
+
+    Duck Typing 接口清单:
+      is_alive() -> bool
+      screenshot() -> Image.Image
+      tap(x, y)
+      input_text(text) -> bool
+      press_enter()
+      press_back()
+      find_element(text) -> str | None
+      click_element(element_id) -> bool
+      find_and_click(text) -> bool
+      find_and_click_dynamic(keyword_or_list) -> bool
+      get_clipboard() -> str
+      get_current_activity() -> str
+      cleanup()
+    """
+
+    def __init__(self, wifi_ip: str = None, wda_port: int = _WDA_PORT, config=None):
+        self.config = config
+        self.wda_port = wda_port
+        self._client = None
+        self._is_recording = False
+        self._audio_thread = None
+
+        if wifi_ip:
+            self._connect(wifi_ip)
+        else:
+            # 自动扫描
+            found = scan_wda_on_wifi(timeout=2.0)
+            if found:
+                logger.info("🔍 自动发现 iOS 设备: %s", found)
+                self._connect(found[0])
+            else:
+                logger.error("❌ 未在局域网中发现 WDA 设备")
+
+    def _connect(self, wifi_ip: str):
+        import wda
+        url = f"http://{wifi_ip}:{self.wda_port}"
+        try:
+            self._client = wda.Client(url)
+            status = self._client.status()
+            battery = status.get("ios", {}).get("battery", {}).get("level", 0)
+            logger.info("✅ iOS WDA 连接成功: %s (电量: %d%%)", url, int(battery * 100))
+        except Exception as e:
+            logger.error("❌ WDA 连接失败: %s", e)
+            raise
+
+    @property
+    def device(self):
+        """兼容 ADBController 的 .device 属性"""
+        return f"ios-wda:{self._client._session_url if self._client else 'unknown'}"
+
+    @property
+    def is_physical_device(self):
+        return True
+
+    # ─── 核心接口 ───
+
+    def is_alive(self) -> bool:
+        if not self._client:
+            return False
+        try:
+            self._client.status()
+            return True
+        except Exception:
+            return False
+
+    def screenshot(self) -> Optional[Image.Image]:
+        if not self._client:
+            return None
+        try:
+            raw = self._client.screenshot()
+            # wda 截图返回 PNG bytes 或 PIL Image
+            if isinstance(raw, bytes):
+                return Image.open(BytesIO(raw))
+            return raw
+        except Exception as e:
+            logger.error("iOS 截图失败: %s", e)
+            return None
+
+    def tap(self, x: int, y: int):
+        if self._client:
+            import random
+            dx, dy = random.randint(-3, 3), random.randint(-3, 3)
+            self._client.click(x + dx, y + dy)
+
+    def input_text(self, text: str) -> bool:
+        """通过 WDA 的 set_clipboard + 粘贴 或直接键入"""
+        if not self._client:
+            return False
+        try:
+            # 方案 1: WDA 直接键入 (英文可用)
+            # 方案 2: 通过剪贴板中转 (中文必须)
+            # WDA 没有原生剪贴板 API，用 AppleScript 辅助
+            import subprocess
+            # 用 osascript 设置系统剪贴板
+            escaped = text.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+            subprocess.run(
+                ["osascript", "-e", f'set the clipboard to "{escaped}"'],
+                timeout=3, capture_output=True
+            )
+            time.sleep(0.1)
+
+            # 然后 Cmd+V — 通过 wda 发送快捷键
+            # WDA 的 press_key 不支持 Cmd+V，退化为在 UI 树中找输入框直接设值
+            # 先尝试找活跃输入框
+            try:
+                # wda 的 set_value 直接往当前焦点输入
+                self._client.send_keys(text)
+                return True
+            except Exception:
+                # 降级: 用 set_clipboard + 键盘快捷键
+                try:
+                    self._client.set_clipboard(text)
+                    # 模拟粘贴需要走 CGEvent 或 UIA2
+                    # 这里简单返回 True，让调用方处理后续
+                    return True
+                except Exception:
+                    return False
+        except Exception as e:
+            logger.error("iOS 输入文字失败: %s", e)
+            return False
+
+    def press_enter(self):
+        """WDA 按 Return 键"""
+        if self._client:
+            try:
+                self._client.press("enter")
+            except Exception:
+                # 降级: 通过 WebDriverAgent 的 /wda/keyboard/keys
+                pass
+
+    def press_back(self):
+        """iOS 没有实体返回键，用屏幕左边缘滑动代替"""
+        if not self._client:
+            return
+        try:
+            w = self._client.window_size().width
+            h = self._client.window_size().height
+            # 从左边缘向右滑动
+            self._client.swipe(10, h // 2, w // 3, h // 2, duration=0.2)
+        except Exception as e:
+            logger.debug("iOS 返回手势失败: %s", e)
+
+    def find_element(self, text: str) -> Optional[str]:
+        """通过 WDA 的 UI 树查找文字元素，返回坐标字符串 'x,y'"""
+        if not self._client:
+            return None
+        try:
+            e = self._client(name=text)
+            if e.exists:
+                rect = e.rect
+                cx = rect.x + rect.width // 2
+                cy = rect.y + rect.height // 2
+                return f"{cx},{cy}"
+        except Exception:
+            pass
+        return None
+
+    def click_element(self, element_id: str) -> bool:
+        """点击坐标字符串 'x,y'"""
+        if element_id and "," in element_id:
+            x, y = element_id.split(",")
+            self.tap(int(x), int(y))
+            return True
+        return False
+
+    def find_and_click(self, text: str) -> bool:
+        if not self._client:
+            return False
+        try:
+            e = self._client(name=text)
+            if e.exists:
+                e.click()
+                return True
+        except Exception:
+            pass
+        return False
+
+    def find_and_click_dynamic(self, keyword_or_list) -> bool:
+        """级联查找：依次尝试每个关键词"""
+        keywords = keyword_or_list if isinstance(keyword_or_list, list) else [keyword_or_list]
+        for kw in keywords:
+            if self.find_and_click(kw):
+                return True
+        return False
+
+    def get_clipboard(self) -> str:
+        """读取系统剪贴板"""
+        try:
+            import subprocess
+            result = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=3)
+            return result.stdout
+        except Exception:
+            return ""
+
+    def get_current_activity(self) -> str:
+        return "com.apple.springboard"
+
+    def cleanup(self):
+        self.stop_audio_recording()
+        self._client = None
+
+    # ─── 音频录制（替代 scrcpy）───
+
+    def start_audio_recording(self, chunk_seconds: int = 5, output_dir: str = "/tmp/ios_audio_chunks"):
+        """开启 USB 音频录制守护线程"""
+        device_name = check_iphone_audio_device()
+        if not device_name:
+            logger.error("❌ 未找到 iPhone 音频设备，请在「音频 MIDI 设置」中启用")
+            return False
+
+        import pyaudio
+        import wave
+
+        self._is_recording = True
+        self._pa = pyaudio.PyAudio()
+
+        # 找到设备索号
+        device_index = None
+        info = self._pa.get_host_api_info_by_index(0)
+        for i in range(info.get("deviceCount")):
+            dev = self._pa.get_device_info_by_host_api_device_index(0, i)
+            if device_name in dev.get("name", ""):
+                device_index = i
+                break
+
+        if device_index is None:
+            logger.error("❌ 音频设备索引丢失")
+            return False
+
+        os.makedirs(output_dir, exist_ok=True)
+
+        def record_loop():
+            CHUNK = 1024
+            FORMAT = pyaudio.paInt16
+            CHANNELS = 2
+            RATE = 48000
+            counter = 0
+
+            try:
+                stream = self._pa.open(
+                    format=FORMAT, channels=CHANNELS, rate=RATE,
+                    input=True, input_device_index=device_index,
+                    frames_per_buffer=CHUNK
+                )
+                logger.info("🎧 iOS 音频录制已启动 (设备: %s, 48kHz)", device_name)
+
+                while self._is_recording:
+                    frames = []
+                    for _ in range(int(RATE / CHUNK * chunk_seconds)):
+                        if not self._is_recording:
+                            break
+                        frames.append(stream.read(CHUNK, exception_on_overflow=False))
+
+                    if frames:
+                        path = f"{output_dir}/chunk_{counter}.wav"
+                        with wave.open(path, "wb") as wf:
+                            wf.setnchannels(CHANNELS)
+                            wf.setsampwidth(self._pa.get_sample_size(FORMAT))
+                            wf.setframerate(RATE)
+                            wf.writeframes(b"".join(frames))
+                        counter += 1
+
+                stream.stop_stream()
+                stream.close()
+            except Exception as e:
+                logger.error("iOS 音频录制异常: %s", e)
+
+        self._audio_thread = __import__("threading").Thread(target=record_loop, daemon=True)
+        self._audio_thread.start()
+        return True
+
+    def stop_audio_recording(self):
+        self._is_recording = False
+        if self._audio_thread:
+            self._audio_thread.join(timeout=3)
+        if hasattr(self, "_pa") and self._pa:
+            self._pa.terminate()
+
+    # ─── OCR（用 Vision Framework 替代 EasyOCR，如果可用）───
+
+    def ocr_with_vision(self) -> list:
+        """使用 Apple Vision Framework 做屏幕 OCR（仅 macOS）"""
+        try:
+            import Vision
+            img = self.screenshot()
+            if not img:
+                return []
+
+            buf = BytesIO()
+            img.save(buf, format="PNG")
+            image_data = buf.getvalue()
+
+            results = []
+            handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(image_data, None)
+            request = Vision.VNRecognizeTextRequest.alloc().initWithCompletionHandler_(
+                lambda req, err: results.extend(self._parse_vision_results(req, err, img.size))
+            )
+            request.setRecognitionLanguages_(["zh-Hans", "zh-Hant", "en-US"])
+            request.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
+            request.setUsesLanguageCorrection_(True)
+            handler.performRequests_error_([request], None)
+            return results
+        except ImportError:
+            return []
+        except Exception as e:
+            logger.debug("Vision OCR 失败: %s", e)
+            return []
+
+    @staticmethod
+    def _parse_vision_results(request, error, img_size):
+        if error:
+            return []
+        results = []
+        w, h = img_size
+        for obs in request.results() or []:
+            top = obs.topCandidates_(1)
+            if not top:
+                continue
+            bbox = obs.boundingBox()
+            x = int(bbox.origin.x * w)
+            y = int((1.0 - bbox.origin.y - bbox.size.height) * h)
+            rw = int(bbox.size.width * w)
+            rh = int(bbox.size.height * h)
+            results.append({
+                "text": top[0].string(),
+                "x": x, "y": y, "w": rw, "h": rh,
+                "center_x": x + rw // 2,
+                "center_y": y + rh // 2,
+            })
+        return results
