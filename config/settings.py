@@ -77,6 +77,8 @@ class AppConfig:
 
     # 客户可配项（从 .env/.env.enc 读取，允许覆盖默认值）
     cfg.ADB_DEVICE = os.getenv("ADB_DEVICE", cfg.ADB_DEVICE)
+    cfg.DEVICE_TYPE = os.getenv("DEVICE_TYPE", cfg.DEVICE_TYPE)
+    cfg.IOS_WIFI_IP = os.getenv("IOS_WIFI_IP", cfg.IOS_WIFI_IP)
     cfg.REPLY_COOLDOWN = int(os.getenv("REPLY_COOLDOWN", cfg.REPLY_COOLDOWN))
     cfg.GUARANTEED_REPLY_MINS = int(os.getenv("GUARANTEED_REPLY_MINS", cfg.GUARANTEED_REPLY_MINS))
     cfg.BOT_NICKNAME = os.getenv("BOT_NICKNAME", cfg.BOT_NICKNAME)
