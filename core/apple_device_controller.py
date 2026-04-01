@@ -277,9 +277,19 @@ class AppleDeviceController:
         try:
             e = self._client(name=text)
             if e.exists:
-                rect = e.rect
-                cx = rect.x + rect.width // 2
-                cy = rect.y + rect.height // 2
+                b = e.bounds
+                cx = b.x + b.width // 2
+                cy = b.y + b.height // 2
+                return f"{cx},{cy}"
+        except Exception:
+            pass
+        # 降级: label 属性查找
+        try:
+            e = self._client(label=text)
+            if e.exists:
+                b = e.bounds
+                cx = b.x + b.width // 2
+                cy = b.y + b.height // 2
                 return f"{cx},{cy}"
         except Exception:
             pass
