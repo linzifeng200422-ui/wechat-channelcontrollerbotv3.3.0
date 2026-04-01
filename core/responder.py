@@ -797,6 +797,70 @@ class Responder:
 
     return True
 
+  def _send_ios(self, reply_text: str, img_before, chat_pos: tuple) -> bool:
+    """
+    iOS 发送策略 — WDA 驱动
+
+    流程：WDA 点击「聊一聊」→ 剪贴板粘贴 → WDA/OCR 找「发送」→ 点击 → 验证
+    注意事项：
+    - iOS 没有 UIA2，用 WDA 的 name 查找或 OCR 定位
+    - 没有 BACK 键，用左边缘滑动代替
+    - 键盘无法通过 dumpsys 检测，用截图差分判断
+    """
+    # 步骤 1: 点击「聊一聊」
+    self.adb.tap(chat_pos[0], chat_pos[1])
+    time.sleep(0.8)
+
+    # 步骤 2: 验证输入框是否弹出（截图差分）
+    img_after_chat = self.adb.screenshot()
+    if not _screen_changed(img_before, img_after_chat):
+      logger.warning("⚠️ iOS: 点击「聊一聊」后界面无变化")
+      return False
+
+    # 步骤 3: 输入文字 — 用系统剪贴板中转（中文必须走剪贴板）
+    if not self.adb.input_text(reply_text):
+      logger.warning("⚠️ iOS: input_text 返回失败")
+      return False
+    time.sleep(0.5)
+
+    # 步骤 4: 收起键盘 — iOS 按键盘上的「完成」或点击屏幕空白处
+    # 尝试找键盘上的「完成」按钮
+    if not self.adb.find_and_click("完成"):
+      # 找不到就点屏幕上方空白处收起键盘
+      img = self.adb.screenshot()
+      if img:
+        w, h = img.size
+        self.adb.tap(w // 2, int(h * 0.25))
+    time.sleep(0.5)
+
+    # 步骤 5: 点击「发送」按钮 — 先 WDA 查找，降级 OCR
+    send_pos = None
+    for kw in ["发送", "发表"]:
+      elem = self.adb.find_element(kw)
+      if elem:
+        send_pos = tuple(int(x) for x in elem.split(","))
+        break
+    if not send_pos:
+      img_with_input = self.adb.screenshot()
+      send_pos = self._find_button_cached_or_ocr(["发送", "发表"], img_with_input)
+
+    if send_pos:
+      self.adb.tap(send_pos[0], send_pos[1])
+    else:
+      logger.error("🛑 iOS: 未找到「发送/发表」按钮")
+      # 降级: 尝试按 Enter 键发送
+      self.adb.press_enter()
+
+    time.sleep(0.5)
+
+    # 步骤 6: 验证发送成功
+    img_after_send = self.adb.screenshot()
+    if not self._verify_sent_text(img_before, img_after_send):
+      logger.warning("⚠️ iOS: CV 未检测到发送成功标记")
+      return False
+
+    return True
+
   def send_reply(self, reply_text: str, sales_stage: str = "默认阶段") -> bool:
     """通过 ADB 在直播间发送弹幕（带验证 + 重试 + 并发锁 + 防封限流）"""
     if not reply_text:
@@ -887,11 +951,18 @@ class Responder:
       self._last_reply_time = time.time()
 
       # 最多尝试 2 次（初次 + 1 次重试）
+      is_ios = getattr(self.adb, 'device_type', None) == 'ios' or \
+               (hasattr(self.adb, '_impl') and hasattr(self.adb._impl, '_client'))
       for attempt in range(2):
         if attempt > 0:
           logger.info("重试发送（第 %d 次）...", attempt)
-          # 真机：仅在键盘弹出时按 BACK；模拟器：tap 空白区清理残留
-          if self.adb.is_physical_device:
+          if is_ios:
+            # iOS: 点屏幕空白处收起残留输入框
+            img = self.adb.screenshot()
+            if img:
+              w, h = img.size
+              self.adb.tap(w // 2, int(h * 0.25))
+          elif self.adb.is_physical_device:
             try:
               import subprocess as _sp
               _ime = _sp.check_output(['adb', '-s', self.adb.device, 'shell', 'dumpsys', 'input_method'], timeout=1.5).decode()
