@@ -425,6 +425,7 @@ def _api_start_internal(data):
 
   # 设备初始化：自动检测 iOS/Android
   from core.device_factory import DeviceController
+  global _device
   _device = DeviceController(mode="auto", config=_app_config)
   _adb = _device  # 兼容已有代码
 
@@ -785,14 +786,25 @@ def api_stop():
 
 def _api_stop_internal():
   """内部停止逻辑"""
-  global _bot_running, _audio_listener, _bot_start_time, _scrcpy_proc
+  global _bot_running, _audio_listener, _bot_start_time, _scrcpy_proc, _device
   _bot_running.clear()
   _bot_start_time = 0
+
+  # 停止音频监听
   if _audio_listener:
     try:
       _audio_listener.stop_listening()
     except Exception:
       pass
+
+  # 停止 iOS 音频录制
+  if _device and getattr(_device, 'is_ios', False):
+    try:
+      _device.stop_ios_audio()
+      logging.getLogger('__main__').info("iOS 音频录制已停止")
+    except Exception:
+      pass
+
   # 停止 scrcpy 音频转发
   if _scrcpy_proc:
     try:
@@ -804,7 +816,6 @@ def _api_stop_internal():
       pass
 
   import subprocess as _sp
-  # v3.0.0: 用 pkill -f 匹配进程名，仅杀掉属于自己设备的残留进程
   _sp.run(["pkill", "-f", "scrcpy.*" + (_adb.device if _adb else "")], capture_output=True, timeout=3)
   _sp.run(["pkill", "-f", "SystemAudioDump"], capture_output=True, timeout=3)
   logging.getLogger('__main__').info("已执行底层清理，查杀残留进程")
