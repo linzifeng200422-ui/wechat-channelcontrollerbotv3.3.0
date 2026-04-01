@@ -615,25 +615,52 @@ class Responder:
 
   def _do_send(self, reply_text: str) -> bool:
     """
-    单次发送尝试 — 双轨路由器
+    单次发送尝试 — 三轨路由器
 
     根据设备类型自动分流到对应的发送策略：
-    - 真机: _send_physical()  — 三重 BACK 安全门 + 键盘检测
-    - 模拟器: _send_emulator() — 纯直线流，全程零 BACK
+    - iOS:     _send_ios()       — WDA 查找元素 + 系统剪贴板
+    - 真机:    _send_physical()  — 三重 BACK 安全门 + 键盘检测
+    - 模拟器:  _send_emulator()  — 纯直线流，全程零 BACK
     """
     # 通用步骤: 截图 + OCR 定位「聊一聊」按钮
     img_before = self.adb.screenshot()
-    chat_keywords = ["聊一聊", "说点什么", "参与讨论", "写评论"]
-    chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
+
+    # iOS 路径: 优先用 WDA 元素查找，降级到 OCR
+    is_ios = getattr(self.adb, 'device_type', None) == 'ios' or \
+             (hasattr(self.adb, '_impl') and hasattr(self.adb._impl, '_client'))
+
+    if is_ios:
+      # iOS: 先用 WDA source() 找按钮，比 OCR 快且准
+      chat_keywords = ["聊一聊", "说点什么", "参与讨论", "写评论"]
+      chat_pos = None
+      for kw in chat_keywords:
+        elem = self.adb.find_element(kw)
+        if elem:
+          chat_pos = tuple(int(x) for x in elem.split(","))
+          logger.info("🎯 WDA 定位「%s」: %s", kw, chat_pos)
+          break
+      # 降级: WDA 没找到 → OCR
+      if not chat_pos:
+        chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
+    else:
+      chat_keywords = ["聊一聊", "说点什么", "参与讨论", "写评论"]
+      chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
+
     if not chat_pos:
-      # 底部 UI 可能被自动隐藏（微信直播间不操作一段时间后会收起弹幕栏）
-      # 点击屏幕中央唤醒 UI，等 1.5s 后重试 OCR
+      # 底部 UI 可能被自动隐藏
       logger.info("🔄 底部互动栏未找到，点击屏幕中央唤醒 UI 后重试...")
       h, w = img_before.size[1], img_before.size[0]
       self.adb.tap(w // 2, h // 2)
       time.sleep(1.0)
       img_before = self.adb.screenshot()
-      chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
+      if is_ios:
+        for kw in chat_keywords:
+          elem = self.adb.find_element(kw)
+          if elem:
+            chat_pos = tuple(int(x) for x in elem.split(","))
+            break
+      if not chat_pos:
+        chat_pos = self._find_button_cached_or_ocr(chat_keywords, img_before)
     if not chat_pos:
       logger.error("🛑 致命拦截：唤醒重试后仍未找到「聊一聊/说点什么」等互动按钮。")
       logger.error("👉 原因 1：手机可能已锁屏，或按错退出了视频号直播间。")
@@ -641,7 +668,9 @@ class Responder:
       return False
 
     # 根据设备类型分流
-    if self.adb.is_physical_device:
+    if is_ios:
+      return self._send_ios(reply_text, img_before, chat_pos)
+    elif self.adb.is_physical_device:
       return self._send_physical(reply_text, img_before, chat_pos)
     else:
       return self._send_emulator(reply_text, chat_pos)
