@@ -257,11 +257,25 @@ def api_detect():
     if device:
       result['adb_device'] = device
       result['adb_ok'] = True
-      # 查询设备详细信息（品牌/型号/版本/分辨率/模拟器品牌）
       result['device_info'] = ADBController.get_device_info(device)
     result['adb_devices'] = all_devices
   except Exception:
     pass
+
+  # iOS 自动检测（WDA + 音频设备）
+  try:
+    from core.device_factory import DeviceController
+    devices = DeviceController.enumerate_devices()
+    result['ios_devices'] = devices.get('ios', [])
+    if devices['ios']:
+      result['ios_detected'] = True
+      result['ios_ip'] = devices['ios'][0]['ip']
+      result['ios_audio_ready'] = devices['ios'][0].get('audio_ready', False)
+    else:
+      result['ios_detected'] = False
+  except Exception:
+    result['ios_detected'] = False
+    result['ios_devices'] = []
 
   return jsonify(result)
 
@@ -397,17 +411,31 @@ def _api_start_internal(data):
   if data.get('adb_device') and data['adb_device'] != _app_config.ADB_DEVICE:
     _app_config.ADB_DEVICE = data['adb_device']
 
+  # iOS 设备配置
+  if data.get('device_type'):
+    _app_config.DEVICE_TYPE = data['device_type']
+  if data.get('ios_wifi_ip'):
+    _app_config.IOS_WIFI_IP = data['ios_wifi_ip']
+
   if 'strategies' in data:
     for k, v in data['strategies'].items():
       if k in _strategy_switches:
         _strategy_switches[k] = bool(v)
 
-  _adb = ADBController(config=_app_config)
+  # 设备初始化：自动检测 iOS/Android
+  from core.device_factory import DeviceController
+  _device = DeviceController(mode="auto", config=_app_config)
+  _adb = _device  # 兼容已有代码
+
+  logging.getLogger('__main__').info("📱 设备类型: %s", _device.device_type)
 
   # ====== 全局共享 OCR 服务 ======
   _ocr_service = OCRService.get_instance()
-  logging.getLogger('__main__').info("预热全局 EasyOCR 模型...")
-  _ocr_service.get_reader()
+  if _device.is_ios:
+    logging.getLogger('__main__').info("iOS 模式: 跳过 EasyOCR 预热（使用 Vision Framework）")
+  else:
+    logging.getLogger('__main__').info("预热全局 EasyOCR 模型...")
+    _ocr_service.get_reader()
 
   _responder = Responder(app_config=_app_config, adb=_adb)
   # 将策略开关注入到 responder 实例
