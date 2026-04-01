@@ -121,38 +121,88 @@ def main():
         # iOS 模式：跳过 scrcpy，音频由 DeviceController.start_ios_audio() 录制
         # AudioListener 监听 iOS 音频碎片目录
         def run_ios_audio_watcher():
-            """监控 iOS 音频碎片目录，将 WAV 转文字后送入 asr_text_queue"""
+            """监控 iOS 音频碎片目录，将 WAV 送入 DashScope 云端 ASR"""
             import glob
+            import wave
+            import numpy as np
             ios_audio_dir = "/tmp/ios_audio_chunks"
             os.makedirs(ios_audio_dir, exist_ok=True)
             processed = set()
-
-            # iOS WAV 文件 ASR（懒加载 FunASR 模型，首次转写时加载）
-            _funasr_model = None
-
-            def _transcribe_with_funasr(wav_path):
-                """FunASR 离线转写单个 WAV 文件"""
-                nonlocal _funasr_model
-                try:
-                    if _funasr_model is None:
-                        from funasr import AutoModel
-                        logger.info("FunASR 首次加载 paraformer-zh 模型...")
-                        _funasr_model = AutoModel(
-                            model="paraformer-zh",
-                            vad_model="fsmn-vad",
-                            punc_model="ct-punc",
-                            log_level="ERROR",
-                            disable_update=True,
-                        )
-                        logger.info("FunASR 模型加载完成")
-                    res = _funasr_model.generate(input=wav_path, batch_size_s=60, disable_pbar=True)
-                    if res and len(res) > 0:
-                        return res[0].get("text", "").strip()
-                except Exception as e:
-                    logger.error("FunASR 转写失败: %s", e)
-                return ""
-
             logger.info("🎧 iOS 音频监视器启动，监听: %s", ios_audio_dir)
+
+            # ── 云端 ASR 状态 ──
+            import dashscope
+            from dashscope.audio.asr import Recognition, RecognitionCallback, RecognitionResult
+            asr_key = app_config.ASR_API_KEY
+            if asr_key:
+                dashscope.api_key = asr_key
+            logger.info("DashScope ASR Key 已配置 (前6位: %s...)", asr_key[:6] if asr_key else "空")
+
+            _asr_connected = False
+            _asr_error = False
+            _rec = None
+
+            class _IOSASRCallback(RecognitionCallback):
+                def on_open(self):
+                    nonlocal _asr_connected
+                    _asr_connected = True
+                    logger.info("iOS DashScope WebSocket 已连接")
+
+                def on_close(self):
+                    nonlocal _asr_connected
+                    _asr_connected = False
+                    logger.info("iOS DashScope WebSocket 已关闭")
+
+                def on_event(self, result):
+                    sentence = result.get_sentence()
+                    if sentence:
+                        text = sentence.get("text", "").strip()
+                        is_end = RecognitionResult.is_sentence_end(sentence)
+                        if text and is_end:
+                            logger.info("[iOS Cloud ASR]: %s", text)
+                            try:
+                                asr_text_queue.put(text, timeout=1)
+                            except queue.Full:
+                                pass
+
+                def on_error(self, result):
+                    nonlocal _asr_error
+                    if getattr(result, 'status_code', None) == 44:
+                        return  # 静音断连，忽略
+                    _asr_error = True
+                    logger.warning("iOS DashScope ASR 错误: %s", result.message)
+
+            _cb = _IOSASRCallback()
+
+            def _ensure_ws():
+                """确保 WebSocket 连接可用"""
+                nonlocal _rec, _asr_error
+                if _rec is not None and _asr_connected and not _asr_error:
+                    return True
+                # 需要（重）连
+                try:
+                    if _rec:
+                        try:
+                            _rec.stop()
+                        except Exception:
+                            pass
+                    _asr_error = False
+                    _rec = Recognition(
+                        model="paraformer-realtime-v2",
+                        callback=_cb,
+                        format="pcm",
+                        sample_rate=16000,
+                    )
+                    _rec.start()
+                    # 等连接建立
+                    for _ in range(20):
+                        if _asr_connected:
+                            return True
+                        time.sleep(0.1)
+                    return _asr_connected
+                except Exception as e:
+                    logger.error("iOS DashScope WS 连接失败: %s", e)
+                    return False
 
             while True:
                 try:
@@ -160,14 +210,34 @@ def main():
                     for wf in wav_files:
                         if wf not in processed:
                             processed.add(wf)
-                            # 先做 ASR 转写，再把文字放入队列
-                            text = _transcribe_with_funasr(wf)
-                            if text:
-                                logger.info("[iOS ASR]: %s", text)
-                                try:
-                                    asr_text_queue.put(text, timeout=1)
-                                except queue.Full:
-                                    pass
+                            # 读取 WAV（48kHz, 2ch, int16），转为 16kHz mono PCM 推给 ASR
+                            try:
+                                with wave.open(wf, "rb") as wf_reader:
+                                    n_channels = wf_reader.getnchannels()
+                                    sample_rate = wf_reader.getframerate()
+                                    raw = wf_reader.readframes(wf_reader.getnframes())
+                            except Exception as e:
+                                logger.error("读取 WAV 失败: %s", e)
+                                continue
+
+                            pcm = np.frombuffer(raw, dtype=np.int16)
+                            if n_channels == 2:
+                                pcm = pcm.reshape(-1, 2).mean(axis=1)
+                            # 降采样到 16kHz
+                            if sample_rate != 16000:
+                                ratio = sample_rate // 16000
+                                pcm = pcm[::ratio]
+
+                            if not _ensure_ws():
+                                logger.debug("ASR WS 未就绪，跳过 %s", wf)
+                                continue
+
+                            try:
+                                _rec.send_audio_frame(pcm.tobytes())
+                            except Exception as e:
+                                logger.warning("推送音频帧失败: %s", str(e)[:80])
+                                _asr_error = True
+
                     time.sleep(1)
                 except Exception as e:
                     logger.error("iOS 音频监视异常: %s", e)
