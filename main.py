@@ -2,6 +2,7 @@
 main.py — 全链路多线程守护核心 v3.0.0
 """
 import sys
+import os
 import time
 import queue
 import threading
@@ -115,15 +116,48 @@ def main():
     # 3. 构造并启动所有线程
     threads = {}
 
-    # Thread 1: 录音监听 (start_listening 启动内部线程后立即返回，需要保持外层线程存活)
-    def run_audio_listener():
-        audio_listener.start_listening(callback=lambda text: asr_text_queue.put(text))
-        # 阻塞等待直到 is_running 变为 False，防止 Watchdog 误判线程崩溃
-        while audio_listener.is_running:
-            time.sleep(1)
-    t_audio = threading.Thread(target=run_audio_listener, daemon=True, name="Thread-Audio")
-    t_audio.start()
-    threads["Audio"] = (t_audio, run_audio_listener)
+    # Thread 1: 录音监听
+    if device.is_ios:
+        # iOS 模式：跳过 scrcpy，音频由 DeviceController.start_ios_audio() 录制
+        # AudioListener 监听 iOS 音频碎片目录
+        def run_ios_audio_watcher():
+            """监控 iOS 音频碎片目录，将新 WAV 送入 ASR"""
+            import glob
+            ios_audio_dir = "/tmp/ios_audio_chunks"
+            os.makedirs(ios_audio_dir, exist_ok=True)
+            processed = set()
+            logger.info("🎧 iOS 音频监视器启动，监听: %s", ios_audio_dir)
+
+            while True:
+                try:
+                    wav_files = sorted(glob.glob(f"{ios_audio_dir}/chunk_*.wav"))
+                    for wf in wav_files:
+                        if wf not in processed:
+                            processed.add(wf)
+                            # 将 WAV 文件路径放入队列，让 strategy 线程做 ASR
+                            try:
+                                asr_text_queue.put(wf, timeout=1)
+                            except queue.Full:
+                                pass
+                    time.sleep(1)
+                except Exception as e:
+                    logger.error("iOS 音频监视异常: %s", e)
+                    time.sleep(3)
+
+        t_audio = threading.Thread(target=run_ios_audio_watcher, daemon=True, name="Thread-Audio-iOS")
+        t_audio.start()
+        threads["Audio"] = (t_audio, run_ios_audio_watcher)
+    else:
+        # Android 模式：原有 AudioListener
+        audio_listener = AudioListener(device_serial=adb.device, asr_engine=app_config.ASR_ENGINE, app_config=app_config)
+
+        def run_audio_listener():
+            audio_listener.start_listening(callback=lambda text: asr_text_queue.put(text))
+            while audio_listener.is_running:
+                time.sleep(1)
+        t_audio = threading.Thread(target=run_audio_listener, daemon=True, name="Thread-Audio")
+        t_audio.start()
+        threads["Audio"] = (t_audio, run_audio_listener)
 
     # Thread 2: 销售阶段策略判定
     def run_strategy():
@@ -221,7 +255,8 @@ def main():
 
     except KeyboardInterrupt:
         logger.info("收到中止信号，正在关闭系统中...")
-        audio_listener.stop_listening()
+        if not device.is_ios:
+            audio_listener.stop_listening()
         danmu_listener.stop_listening()
         if device.is_ios:
             device.stop_ios_audio()
