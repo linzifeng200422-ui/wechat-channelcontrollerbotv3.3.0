@@ -22,6 +22,8 @@ class AppConfig:
   """
   def __init__(self):
     self.ADB_DEVICE = "127.0.0.1:16384"
+    self.DEVICE_TYPE = "auto"  # auto | ios | android
+    self.IOS_WIFI_IP = ""  # 留空自动扫描
     # 硬编码的 API 配置（指向你的 CF Worker 中转站）
     self.LLM_API_KEY = _HARDCODED_LLM_API_KEY
     self.LLM_API_BASE = _HARDCODED_LLM_API_BASE
