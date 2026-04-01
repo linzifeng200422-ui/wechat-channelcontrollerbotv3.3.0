@@ -1,15 +1,15 @@
 """
-listener.py — 基于 ADB 截图 + EasyOCR 的微信视频号直播弹幕提取
+listener.py — 弹幕提取 (支持 ADB + iOS WDA 双引擎)
 
-核心流程（参考 GitHub LittleSource/wechat-live-barrage-tool）：
-  1. ADB exec-out screencap → PIL Image
-  2. 裁剪弹幕区域（屏幕左下方）
-  3. EasyOCR 识别中文文本
-  5. 去重后回调
+核心流程：
+  Android: ADB screencap → 裁剪弹幕区域 → EasyOCR 识别
+  iOS:     WDA screenshot → Vision OCR 全屏识别 → 过滤弹幕区域
 """
+
 import logging
 import time
 import re
+import os
 from collections import OrderedDict
 import numpy as np
 from PIL import ImageFile
@@ -17,7 +17,6 @@ from PIL import ImageFile
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 from config.settings import AppConfig
-from core.adb_controller import ADBController
 from core.ocr_service import OCRService
 from utils.logger import setup_logger
 
