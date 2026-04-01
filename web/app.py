@@ -50,6 +50,7 @@ _bot_thread = None
 _bot_running = threading.Event()  # v3.0.0: 用 Event 替代裸布尔，解决多线程可见性问题
 _bot_start_time = 0  # 启动时间戳，计算运行时长
 _adb = None
+_device = None
 _responder = None
 _audio_listener = None
 _scrcpy_proc = None  # scrcpy 音频转发进程（真机场景）
@@ -392,7 +393,7 @@ def api_start():
 
 def _api_start_internal(data):
   """内部启动机器人逻辑"""
-  global _bot_thread, _bot_running, _adb, _responder, _audio_listener, _sales_strategy
+  global _bot_thread, _bot_running, _adb, _device, _responder, _audio_listener, _sales_strategy
 
   # 每次全新启动时，清空遗留的 ASR 记忆上下文，防止切换直播间后发生语境串台
   _recent_sentences.clear()
@@ -565,10 +566,63 @@ def _api_start_internal(data):
     _bot_start_time = time.time()
     socketio.emit('status', {'running': True})
     try:
-      # 真机场景：scrcpy 把手机音频推到 Mac 扬声器 → SCK 从系统音频直采
-      # sounddevice 不可用（这台 Mac 无麦克风输入设备）
+      # 真机 Android 场景：scrcpy 把手机音频推到 Mac 扬声器
+      # iOS 场景：跳过 scrcpy，用 USB PyAudio 录制
       scrcpy_proc = None
-      if _adb.is_physical_device:
+      _is_ios = getattr(_device, 'is_ios', False) if '_device' in dir() else False
+
+      if _is_ios:
+        # iOS: 启动 USB 音频录制
+        logging.getLogger('__main__').info("🍎 iOS 模式: 启动 USB 音频录制...")
+        _device.start_ios_audio(chunk_seconds=5)
+        import time as _t
+        _t.sleep(1)
+
+        # iOS: 文件监视器替代 AudioListener
+        def _ios_audio_watcher():
+          import glob as _glob
+          _ios_dir = "/tmp/ios_audio_chunks"
+          os.makedirs(_ios_dir, exist_ok=True)
+          _processed = set()
+          logging.getLogger('__main__').info("🎧 iOS 音频监视器启动: %s", _ios_dir)
+          while _bot_running.is_set():
+            try:
+              for wf in sorted(_glob.glob(f"{_ios_dir}/chunk_*.wav")):
+                if wf not in _processed:
+                  _processed.add(wf)
+                  # 对 WAV 做 ASR
+                  try:
+                    from core.audio_listener import AudioListener as _AL
+                    _tmp_listener = _AL(device_serial="ios", asr_engine=_app_config.ASR_ENGINE, app_config=_app_config)
+                    _text = _tmp_listener._asr_single_file(wf)
+                    if _text:
+                      handle_audio(_text)
+                  except Exception:
+                    pass
+              _t.sleep(2)
+            except Exception:
+              _t.sleep(3)
+
+        _watcher_thread = threading.Thread(target=_ios_audio_watcher, daemon=True)
+        _watcher_thread.start()
+
+        # iOS 主循环
+        handle_stage_change(_sales_strategy.get_current_stage())
+        while _bot_running.is_set():
+          time.sleep(1)
+          now = time.time()
+          if now - last_audio_time[0] >= 300 and not voice_alert_triggered[0]:
+            voice_alert_triggered[0] = True
+            logging.getLogger('__main__').warning("⚠️ 5分钟无语音输入，请检查 USB 音频连接")
+          if _app_config.GUARANTEED_REPLY_MINS > 0:
+            gap = now - last_audio_time[0]
+            if gap >= _app_config.GUARANTEED_REPLY_MINS * 60:
+              logging.getLogger('__main__').info("兜底弹幕触发 (%.0f秒无语音)", gap)
+              handle_audio("（主播继续讲）")
+              last_audio_time[0] = now
+        return
+
+      elif _adb.is_physical_device:
         import subprocess as _sp
         _scrcpy_cmd = [
           "scrcpy", "-s", _adb.device,
