@@ -570,7 +570,7 @@ def _api_start_internal(data):
       # 真机 Android 场景：scrcpy 把手机音频推到 Mac 扬声器
       # iOS 场景：跳过 scrcpy，用 USB PyAudio 录制
       scrcpy_proc = None
-      _is_ios = getattr(_device, 'is_ios', False) if '_device' in dir() else False
+      _is_ios = getattr(_device, 'is_ios', False) if '_device' in globals() and _device is not None else False
 
       if _is_ios:
         # iOS: 启动 USB 音频录制
@@ -581,9 +581,10 @@ def _api_start_internal(data):
 
         # iOS: 文件监视器替代 AudioListener
         def _ios_audio_watcher():
+          import os as _os
           import glob as _glob
           _ios_dir = "/tmp/ios_audio_chunks"
-          os.makedirs(_ios_dir, exist_ok=True)
+          _os.makedirs(_ios_dir, exist_ok=True)
           _processed = set()
           logging.getLogger('__main__').info("🎧 iOS 音频监视器启动: %s", _ios_dir)
           while _bot_running.is_set():
