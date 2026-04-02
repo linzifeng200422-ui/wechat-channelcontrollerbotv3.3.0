@@ -24,20 +24,63 @@ logger = logging.getLogger(__name__)
 _WDA_PORT = 8100
 
 
+def _get_cache_path() -> str:
+    """返回 WDA IP 缓存文件路径"""
+    import pathlib
+    cache_dir = pathlib.Path.home() / ".openclaw" / "workspace" / ".cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return str(cache_dir / "wda_ip_cache.txt")
+
+
+def _load_cached_ip() -> str:
+    """读取上次成功的 WDA IP"""
+    try:
+        path = _get_cache_path()
+        if os.path.exists(path):
+            ip = open(path).read().strip()
+            if ip:
+                logger.debug("📦 命中 WDA IP 缓存: %s", ip)
+                return ip
+    except Exception:
+        pass
+    return None
+
+
+def _save_cached_ip(ip: str):
+    """保存成功的 WDA IP 到缓存文件"""
+    try:
+        with open(_get_cache_path(), "w") as f:
+            f.write(ip)
+        logger.debug("💾 WDA IP 已缓存: %s", ip)
+    except Exception as e:
+        logger.debug("缓存 WDA IP 失败: %s", e)
+
+
 def scan_wda_on_wifi(timeout: float = 3.0) -> list[str]:
     """
     扫描局域网内可用的 WDA 设备。
-    先用 arp 表获取同网段活跃 IP，逐个探测 WDA 端口。
-    返回可用的 WDA URL 列表。
+    优先级: 缓存 IP → arp 表 → 全网段兜底
+    返回可用的 WDA IP 列表。
     """
     import socket
     import ipaddress
 
-    targets = []
+    found = []
 
-    # 1. 获取本机局域网网段
+    # ── 第 0 步：优先尝试上次缓存的 IP（最快！）──
+    cached_ip = _load_cached_ip()
+    if cached_ip:
+        logger.info("⚡ 优先探测缓存 IP: %s", cached_ip)
+        if _probe_wda(cached_ip, timeout=2.0):
+            found.append(cached_ip)
+            logger.info("✅ 缓存 IP 命中，跳过扫描！")
+            return found
+        else:
+            logger.info("⚠️ 缓存 IP %s 已失效，启动全网扫描...", cached_ip)
+
+    # ── 第 1 步：arp 表扫描 ──
+    targets = []
     try:
-        # macOS: 通过 route 获取默认网关，再推算网段
         result = subprocess.run(
             ["route", "-n", "get", "default"],
             capture_output=True, text=True, timeout=3
@@ -49,12 +92,9 @@ def scan_wda_on_wifi(timeout: float = 3.0) -> list[str]:
                 break
 
         if gateway:
-            # 假设 /24 子网
             net = ipaddress.ip_network(f"{gateway}/24", strict=False)
-            # 从 arp 表获取活跃主机
             arp_out = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=5).stdout
             for line in arp_out.splitlines():
-                # 格式: hostname (192.168.x.x) at xx:xx:xx on en0
                 import re
                 m = re.search(r'\((\d+\.\d+\.\d+\.\d+)\)', line)
                 if m:
@@ -64,44 +104,49 @@ def scan_wda_on_wifi(timeout: float = 3.0) -> list[str]:
     except Exception as e:
         logger.debug("扫描局域网失败: %s", e)
 
-    # 2. 加上常见网段最后几位（iPhone 常见分配）
+    # ── 第 2 步：兜底扫描常见网段 ──
     if not targets:
-        # 兜底：扫描常见网段
         for subnet in ["192.168.31", "192.168.1", "192.168.0", "10.0.0"]:
             for last in range(100, 200):
                 targets.append(f"{subnet}.{last}")
 
-    # 3. 探测 WDA 端口
-    found = []
-    import socket
+    # ── 第 3 步：并发探测 WDA 端口 ──
+    import concurrent.futures
+    import socket as _socket
 
     def _probe(ip):
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(timeout)
-            s.connect((ip, _WDA_PORT))
-            s.close()
-            # 进一步验证：发 HTTP 请求确认是 WDA
-            try:
-                import urllib.request
-                resp = urllib.request.urlopen(f"http://{ip}:{_WDA_PORT}/status", timeout=2)
-                if resp.status == 200:
-                    found.append(ip)
-            except Exception:
-                pass
-        except Exception:
-            pass
-        finally:
+        if _probe_wda(ip, timeout=timeout):
+            found.append(ip)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=50) as executor:
+        executor.map(_probe, targets)
+
+    # 自动缓存第一个命中的 IP
+    if found:
+        _save_cached_ip(found[0])
+
+    return found
+
+
+def _probe_wda(ip: str, timeout: float = 3.0) -> bool:
+    """探测单个 IP 是否运行 WDA，返回 True/False"""
+    import socket, urllib.request
+    s = None
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        s.connect((ip, _WDA_PORT))
+        s.close()
+        resp = urllib.request.urlopen(f"http://{ip}:{_WDA_PORT}/status", timeout=2)
+        return resp.status == 200
+    except Exception:
+        return False
+    finally:
+        if s:
             try:
                 s.close()
             except Exception:
                 pass
-
-    import concurrent.futures
-    with concurrent.futures.ThreadPoolExecutor(max_workers=50) as executor:
-        executor.map(_probe, targets)
-
-    return found
 
 
 def check_iphone_audio_device() -> Optional[str]:
