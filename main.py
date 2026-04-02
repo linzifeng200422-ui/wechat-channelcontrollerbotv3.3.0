@@ -141,6 +141,7 @@ def main():
             _asr_connected = False
             _asr_error = False
             _rec = None
+            _ws_lock = threading.Lock()  # 防止并发重连
 
             class _IOSASRCallback(RecognitionCallback):
                 def on_open(self):
@@ -151,7 +152,7 @@ def main():
                 def on_close(self):
                     nonlocal _asr_connected
                     _asr_connected = False
-                    logger.info("iOS DashScope WebSocket 已关闭")
+                    logger.debug("iOS DashScope WebSocket 已关闭")
 
                 def on_event(self, result):
                     sentence = result.get_sentence()
@@ -170,39 +171,38 @@ def main():
                     if getattr(result, 'status_code', None) == 44:
                         return  # 静音断连，忽略
                     _asr_error = True
-                    logger.warning("iOS DashScope ASR 错误: %s", result.message)
+                    logger.debug("iOS DashScope ASR 错误: %s", result.message)
 
             _cb = _IOSASRCallback()
 
             def _ensure_ws():
-                """确保 WebSocket 连接可用"""
+                """按需建立 WebSocket 连接（有数据才连，空闲不断）"""
                 nonlocal _rec, _asr_error
-                if _rec is not None and _asr_connected and not _asr_error:
-                    return True
-                # 需要（重）连
-                try:
-                    if _rec:
-                        try:
-                            _rec.stop()
-                        except Exception:
-                            pass
-                    _asr_error = False
-                    _rec = Recognition(
-                        model="paraformer-realtime-v2",
-                        callback=_cb,
-                        format="pcm",
-                        sample_rate=16000,
-                    )
-                    _rec.start()
-                    # 等连接建立
-                    for _ in range(20):
-                        if _asr_connected:
-                            return True
-                        time.sleep(0.1)
-                    return _asr_connected
-                except Exception as e:
-                    logger.error("iOS DashScope WS 连接失败: %s", e)
-                    return False
+                with _ws_lock:
+                    if _rec is not None and _asr_connected and not _asr_error:
+                        return True
+                    try:
+                        if _rec:
+                            try:
+                                _rec.stop()
+                            except Exception:
+                                pass
+                        _asr_error = False
+                        _rec = Recognition(
+                            model="paraformer-realtime-v2",
+                            callback=_cb,
+                            format="pcm",
+                            sample_rate=16000,
+                        )
+                        _rec.start()
+                        for _ in range(30):
+                            if _asr_connected:
+                                return True
+                            time.sleep(0.1)
+                        return False
+                    except Exception as e:
+                        logger.debug("iOS WS 连接失败: %s", e)
+                        return False
 
             while True:
                 try:
