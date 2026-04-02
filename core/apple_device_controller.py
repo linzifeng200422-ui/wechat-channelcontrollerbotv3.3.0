@@ -221,7 +221,7 @@ class AppleDeviceController:
     @property
     def device(self):
         """兼容 ADBController 的 .device 属性"""
-        return f"ios-wda:{self._client._session_url if self._client else 'unknown'}"
+        return f"ios-wda:{getattr(self._client, '_session_http', getattr(self._client, '_session_url', 'unknown'))}"
 
     @property
     def is_physical_device(self):
