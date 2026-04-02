@@ -426,6 +426,12 @@ class AppleDeviceController:
             if not img:
                 return []
 
+            # DEBUG: 保存截图到 /tmp/ios_debug_screenshot.png
+            try:
+                img.save("/tmp/ios_debug_screenshot.png")
+            except Exception:
+                pass
+
             buf = BytesIO()
             img.save(buf, format="PNG")
             image_data = buf.getvalue()
