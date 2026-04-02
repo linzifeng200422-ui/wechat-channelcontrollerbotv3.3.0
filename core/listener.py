@@ -91,15 +91,6 @@ class DanmuListener:
     else:
       logger.warning("未配置 BOT_NICKNAME，可能产生自回复死循环！")
 
-  def _report(self, msg: str):
-    """状态汇报：打日志 + 通知可选回调"""
-    logger.info(msg)
-    if self._on_status:
-      try:
-        self._on_status(msg)
-      except Exception:
-        pass
-
     # 全局 OCR 服务（scan_region 等全部走这个单例）
     self._ocr_service = OCRService.get_instance()
     # 允许外部注入 reader（兼容旧接口），否则从全局服务懒加载
@@ -109,6 +100,15 @@ class DanmuListener:
     else:
       self._reader = self._ocr_service.get_reader()
       logger.info("获取全局共享 OCR 服务完成")
+
+  def _report(self, msg: str):
+    """状态汇报：打日志 + 通知可选回调"""
+    logger.info(msg)
+    if self._on_status:
+      try:
+        self._on_status(msg)
+      except Exception:
+        pass
 
   @property
   def _is_ios(self):
