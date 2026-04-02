@@ -244,9 +244,20 @@ class DanmuListener:
       if attempt < max_attempts - 1:
         time.sleep(retry_interval)
 
-    # 30 秒全部失败
+    # 30 秒全部失败 — iOS fallback: 用标准直播间布局比例推算弹幕区域
+    if self._is_ios:
+      img = self._screenshot()
+      if img:
+        h, w = img.height, img.width
+        # 标准直播间布局: 弹幕区在顶部 ~20%-45%，输入框在底部 8%-10%
+        self._dynamic_danmu_region = (0, int(h * 0.18), int(w * 0.70), int(h * 0.45))
+        self._report(
+          f"✅ iOS fallback: OCR 未找到关键词，用标准布局推算弹幕区域: {self._dynamic_danmu_region}"
+        )
+        return
+
     error_msg = (
-      "⛔ 30秒内未检测到直播间弹幕区域！"
+      "⛔ 30秒内未检测到直播间弹幕区域！".replace("","") +
       "请确认：1) 设备已进入直播间 2) 屏幕底部可见「聊一聊」输入框 3) ADB 连接正常"
     )
     self._report(error_msg)
