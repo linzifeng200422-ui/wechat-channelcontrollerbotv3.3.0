@@ -373,7 +373,13 @@ class AppleDeviceController:
             CHUNK = 1024
             FORMAT = pyaudio.paInt16
             CHANNELS = 2
-            RATE = 48000
+            # 尝试用设备实际采样率，兜底 44100
+            try:
+                dev_info = self._pa.get_device_info_by_index(device_index)
+                RATE = int(dev_info.get('defaultSampleRate', 44100))
+            except Exception:
+                RATE = 44100
+            logger.info("🎧 iOS 音频录制已启动 (设备: %s, %dHz)", device_name, RATE)
             counter = 0
 
             try:
