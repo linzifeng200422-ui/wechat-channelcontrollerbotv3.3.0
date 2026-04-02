@@ -130,79 +130,39 @@ def main():
             processed = set()
             logger.info("🎧 iOS 音频监视器启动，监听: %s", ios_audio_dir)
 
-            # ── 云端 ASR 状态 ──
-            import dashscope
-            from dashscope.audio.asr import Recognition, RecognitionCallback, RecognitionResult
-            asr_key = app_config.ASR_API_KEY
-            if asr_key:
-                dashscope.api_key = asr_key
-            logger.info("DashScope ASR Key 已配置 (前6位: %s...)", asr_key[:6] if asr_key else "空")
+            # iOS 文件 ASR：FunASR 离线转写（懒加载模型，首次转写时加载）
+            _funasr_model = None
 
-            _asr_connected = False
-            _asr_error = False
-            _rec = None
-            _ws_lock = threading.Lock()  # 防止并发重连
-
-            class _IOSASRCallback(RecognitionCallback):
-                def on_open(self):
-                    nonlocal _asr_connected
-                    _asr_connected = True
-                    logger.info("iOS DashScope WebSocket 已连接")
-
-                def on_close(self):
-                    nonlocal _asr_connected
-                    _asr_connected = False
-                    logger.debug("iOS DashScope WebSocket 已关闭")
-
-                def on_event(self, result):
-                    sentence = result.get_sentence()
-                    if sentence:
-                        text = sentence.get("text", "").strip()
-                        is_end = RecognitionResult.is_sentence_end(sentence)
-                        if text and is_end:
-                            logger.info("[iOS Cloud ASR]: %s", text)
-                            try:
-                                asr_text_queue.put(text, timeout=1)
-                            except queue.Full:
-                                pass
-
-                def on_error(self, result):
-                    nonlocal _asr_error
-                    if getattr(result, 'status_code', None) == 44:
-                        return  # 静音断连，忽略
-                    _asr_error = True
-                    logger.debug("iOS DashScope ASR 错误: %s", result.message)
-
-            _cb = _IOSASRCallback()
-
-            def _ensure_ws():
-                """按需建立 WebSocket 连接（有数据才连，空闲不断）"""
-                nonlocal _rec, _asr_error
-                with _ws_lock:
-                    if _rec is not None and _asr_connected and not _asr_error:
-                        return True
-                    try:
-                        if _rec:
-                            try:
-                                _rec.stop()
-                            except Exception:
-                                pass
-                        _asr_error = False
-                        _rec = Recognition(
-                            model="paraformer-realtime-v2",
-                            callback=_cb,
-                            format="pcm",
-                            sample_rate=16000,
+            def _transcribe(wav_path):
+                """FunASR 离线转写单个 WAV 文件"""
+                nonlocal _funasr_model
+                if AutoModel is None:
+                    logger.error("funasr 未安装！请运行: pip install funasr")
+                    return None
+                try:
+                    if _funasr_model is None:
+                        logger.info("首次加载 FunASR paraformer-zh 模型...")
+                        _funasr_model = AutoModel(
+                            model="paraformer-zh",
+                            vad_model="fsmn-vad",
+                            punc_model="ct-punc",
+                            disable_update=True,
+                            device="cpu",
                         )
-                        _rec.start()
-                        for _ in range(30):
-                            if _asr_connected:
-                                return True
-                            time.sleep(0.1)
-                        return False
-                    except Exception as e:
-                        logger.debug("iOS WS 连接失败: %s", e)
-                        return False
+                        logger.info("FunASR 模型加载完成")
+                    result = _funasr_model.generate(
+                        input=wav_path,
+                        batch_size_s=300,
+                    )
+                    if result and len(result) > 0:
+                        text = result[0].get("text", "").strip()
+                        return text if text else None
+                except Exception as e:
+                    logger.error("FunASR 转写失败: %s", e)
+                return None
+
+            # 只处理启动后创建的 WAV 文件，忽略历史残留
+            _startup_ts = time.time()
 
             while True:
                 try:
@@ -210,33 +170,17 @@ def main():
                     for wf in wav_files:
                         if wf not in processed:
                             processed.add(wf)
-                            # 读取 WAV（48kHz, 2ch, int16），转为 16kHz mono PCM 推给 ASR
-                            try:
-                                with wave.open(wf, "rb") as wf_reader:
-                                    n_channels = wf_reader.getnchannels()
-                                    sample_rate = wf_reader.getframerate()
-                                    raw = wf_reader.readframes(wf_reader.getnframes())
-                            except Exception as e:
-                                logger.error("读取 WAV 失败: %s", e)
+                            # 跳过启动前就存在的旧文件
+                            if os.path.getmtime(wf) < _startup_ts:
                                 continue
-
-                            pcm = np.frombuffer(raw, dtype=np.int16)
-                            if n_channels == 2:
-                                pcm = pcm.reshape(-1, 2).mean(axis=1)
-                            # 降采样到 16kHz
-                            if sample_rate != 16000:
-                                ratio = sample_rate // 16000
-                                pcm = pcm[::ratio]
-
-                            if not _ensure_ws():
-                                logger.debug("ASR WS 未就绪，跳过 %s", wf)
-                                continue
-
-                            try:
-                                _rec.send_audio_frame(pcm.tobytes())
-                            except Exception as e:
-                                logger.warning("推送音频帧失败: %s", str(e)[:80])
-                                _asr_error = True
+                            # FunASR 离线转写，拿到文字后再放队列
+                            text = _transcribe(wf)
+                            if text:
+                                logger.info("[iOS ASR]: %s", text)
+                                try:
+                                    asr_text_queue.put(text, timeout=1)
+                                except queue.Full:
+                                    pass
 
                     time.sleep(1)
                 except Exception as e:
