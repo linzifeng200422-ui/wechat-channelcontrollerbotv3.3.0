@@ -853,7 +853,14 @@ class Responder:
 
     time.sleep(0.5)
 
-    # 步骤 6: 验证发送成功
+    # 步骤 7: 收起输入框 — iOS 不用 BACK（左边缘滑动会退出直播间），点屏幕顶部空白处
+    img_tmp = self.adb.screenshot()
+    if img_tmp:
+      w_tmp, h_tmp = img_tmp.size
+      self.adb.tap(w_tmp // 2, int(h_tmp * 0.15))
+    time.sleep(0.3)
+
+    # 步骤 8: 验证发送成功
     img_after_send = self.adb.screenshot()
     if not self._verify_sent_text(img_before, img_after_send):
       logger.warning("⚠️ iOS: CV 未检测到发送成功标记")
