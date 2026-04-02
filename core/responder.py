@@ -665,7 +665,13 @@ class Responder:
       logger.error("🛑 致命拦截：唤醒重试后仍未找到「聊一聊/说点什么」等互动按钮。")
       logger.error("👉 原因 1：手机可能已锁屏，或按错退出了视频号直播间。")
       logger.error("👉 原因 2：界面被其他弹窗遮挡。为了安全，已放弃本次盲目点击。")
-      return False
+      # iOS fallback: 用固定坐标（底部中间偏左，聊天输入框位置）
+      if is_ios and img_before:
+        w_fb, h_fb = img_before.size
+        chat_pos = (int(w_fb * 0.12), int(h_fb * 0.92))
+        logger.info("🔄 iOS fallback: 用固定坐标 (w*0.12, h*0.92) = %s", chat_pos)
+      else:
+        return False
 
     # 根据设备类型分流
     if is_ios:
