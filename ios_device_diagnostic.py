@@ -163,22 +163,27 @@ def test_wda_connection(wda_ip):
     print("-" * 50)
 
     try:
-        import wda
+        import requests
 
-        # 尝试连接
-        client = wda.Client(wda_ip)
-        status = client.status()
+        # 直接使用requests测试WDA连接
+        wda_url = f"http://{wda_ip}:8100/status"
+        response = requests.get(wda_url, timeout=5)
 
-        if status:
+        if response.status_code == 200:
+            status_data = response.json()
             print("✅ WDA连接成功")
-            print(f"   📱 设备信息: {status.get('sessionId', 'Unknown')}")
+            print(f"   📱 设备就绪: {status_data.get('ready', 'Unknown')}")
+            print(f"   🔗 会话ID: {status_data.get('sessionId', 'None')}")
             return True
         else:
-            print("❌ WDA连接失败")
+            print(f"❌ WDA响应异常: HTTP {response.status_code}")
             return False
 
-    except Exception as e:
+    except requests.exceptions.RequestException as e:
         print(f"❌ WDA连接异常: {e}")
+        return False
+    except Exception as e:
+        print(f"❌ WDA测试失败: {e}")
         return False
 
 def generate_config_file(wda_ip):
