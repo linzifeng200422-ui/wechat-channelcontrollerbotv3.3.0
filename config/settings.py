@@ -7,10 +7,10 @@ from utils.logger import setup_logger
 logger = setup_logger(__name__)
 
 # ====== 默认值区域 ======
-# 小米 MiMo-V2-Pro 大模型配置
-_HARDCODED_LLM_API_BASE = "https://token-plan-cn.xiaomimimo.com/v1"   # 小米大模型 API 地址
+# 小米 MiMo-V2-Pro 大模型配置 (OpenAI 兼容接口)
+_HARDCODED_LLM_API_BASE = "https://api.xiaomimimo.com/v1"   # 小米大模型 OpenAI 兼容接口
 _HARDCODED_LLM_API_KEY = "tp-c24qu4xnmr728wbrewh17qyiaggn1yp0kue4l2q2b1dbz4ml3"    # 小米大模型 API Key
-_HARDCODED_LLM_MODEL = "MiMo-V2-Pro"      # 小米大模型
+_HARDCODED_LLM_MODEL = "Xiaomi MiMo-V2-Pro"      # 小米大模型
 _HARDCODED_ASR_API_KEY = ""    # 小米 Xiaomi MiMo-V2-TTS
 _HARDCODED_ASR_ENGINE = "xiaomi_mimo_tts"
 

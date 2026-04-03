@@ -60,15 +60,15 @@ nano .env  # 或用任意文本编辑器
 
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
-| `LLM_API_BASE` | 小米大模型 API 地址 | `https://token-plan-cn.xiaomimimo.com/v1` |
-| `LLM_MODEL` | 大模型名称 | `MiMo-V2-Pro` |
+| `LLM_API_BASE` | 小米大模型 API 地址 | `https://api.xiaomimimo.com/v1` |
+| `LLM_MODEL` | 大模型名称 | `Xiaomi MiMo-V2-Pro` |
 | `REPLY_COOLDOWN` | 回复冷却(秒) | `5` |
 | `BOT_PERSONA` | AI 人设提示词 | 热心粉丝 |
 
 **小米大模型配置说明：**
 ```
-API 地址: https://token-plan-cn.xiaomimimo.com/v1
-模型: MiMo-V2-Pro
+API 地址: https://api.xiaomimimo.com/v1 (OpenAI 兼容接口)
+模型: Xiaomi MiMo-V2-Pro
 ASR: Xiaomi MiMo-V2-TTS (语音文本处理)
 ```
 
