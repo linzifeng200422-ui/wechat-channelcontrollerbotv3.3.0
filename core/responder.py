@@ -246,13 +246,20 @@ class Responder:
       logger.info("人设随机: %s", self._live_persona[0])
 
   def _get_llm_client(self):
-    """延迟并动态实例化 OpenAI 客户端，当 API Key 改变时自动重建"""
+    """延迟并动态实例化 OpenAI/OpenClaw 兼容客户端，当 API Key 改变时自动重建
+    
+    支持后端：
+    - OpenClaw 本地网关（127.0.0.1:18789）
+    - OpenAI 官方 API
+    - DashScope / DeepSeek / Anthropic 等 OpenAI 兼容接口
+    """
     current_key = self.config.LLM_API_KEY
     if not current_key or current_key == "your_api_key_here":
       return None
 
     if self._client is None or self._cached_api_key != current_key:
-      logger.info("动态初始化或重建 AI 客户端")
+      logger.info("动态初始化或重建 AI 客户端 (base_url=%s, model=%s)", 
+                  self.config.LLM_API_BASE, self.config.LLM_MODEL)
       self._client = OpenAI(api_key=current_key, base_url=self.config.LLM_API_BASE)
       self._cached_api_key = current_key
 

@@ -7,9 +7,10 @@ from utils.logger import setup_logger
 logger = setup_logger(__name__)
 
 # ====== 默认值区域 ======
-_HARDCODED_LLM_API_BASE = ""   # 需在 .env 中配置
-_HARDCODED_LLM_API_KEY = ""    # 需在 .env 中配置
-_HARDCODED_LLM_MODEL = ""      # 需在 .env 中配置
+# OpenClaw 本地网关配置
+_HARDCODED_LLM_API_BASE = "http://127.0.0.1:18789/v1"   # OpenClaw 本地网关地址
+_HARDCODED_LLM_API_KEY = "5660253643d561fbe375850cf9a66aa748aa1f2cc4bb6369"    # OpenClaw 本地网关 Token
+_HARDCODED_LLM_MODEL = "bailian/qwen3.5-plus"      # OpenClaw 模型格式：provider/model_id
 _HARDCODED_ASR_API_KEY = ""    # 需在 .env 中配置
 _HARDCODED_ASR_ENGINE = "cloud"
 

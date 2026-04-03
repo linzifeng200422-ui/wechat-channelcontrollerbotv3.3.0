@@ -51,7 +51,7 @@ nano .env  # 或用任意文本编辑器
 
 | 变量 | 说明 | 示例 |
 |------|------|------|
-| `LLM_API_KEY` | AI 模型 API 密钥 | `sk-abc123...` |
+| `LLM_API_KEY` | OpenClaw Token | `5660253643d561fbe375850cf9a66aa748aa...` |
 | `BOT_NICKNAME` | **你的微信昵称** | `小明` |
 
 > ⚠️ `BOT_NICKNAME` 必须准确填写，否则机器人会回复自己的弹幕导致死循环！
@@ -60,16 +60,17 @@ nano .env  # 或用任意文本编辑器
 
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
-| `LLM_API_BASE` | API 地址 | OpenAI 官方 |
-| `LLM_MODEL` | 模型名称 | `gpt-3.5-turbo` |
+| `LLM_API_BASE` | OpenClaw 网关地址 | `http://127.0.0.1:18789/v1` |
+| `LLM_MODEL` | 模型名称（OpenClaw 格式） | `bailian/qwen3.5-plus` |
 | `REPLY_COOLDOWN` | 回复冷却(秒) | `5` |
 | `BOT_PERSONA` | AI 人设提示词 | 热心粉丝 |
 
-**推荐 API 配置（通义千问，免费额度大）：**
+**OpenClaw 模型名称示例：**
 ```
-LLM_API_KEY=你的密钥
-LLM_API_BASE=https://dashscope.aliyuncs.com/compatible-mode/v1
-LLM_MODEL=qwen-plus
+bailian/qwen3.5-plus          # 阿里云百炼 通义千问 3.5
+openai/gpt-4                  # OpenAI GPT-4
+deepseek/deepseek-chat        # DeepSeek
+anthropic/claude-3-sonnet     # Anthropic Claude
 ```
 
 ### 第 3 步：启动

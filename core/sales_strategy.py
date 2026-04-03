@@ -49,6 +49,8 @@ class SalesStrategy:
         
         self.client = None
         if self.app_config.LLM_API_KEY:
+            logger.info("初始化 AI 客户端 (base_url=%s, model=%s)", 
+                       self.app_config.LLM_API_BASE, self.app_config.LLM_MODEL)
             self.client = OpenAI(
                 api_key=self.app_config.LLM_API_KEY,
                 base_url=self.app_config.LLM_API_BASE
