@@ -10,7 +10,7 @@ logger = setup_logger(__name__)
 # OpenClaw 本地网关配置 (推荐)
 _HARDCODED_LLM_API_BASE = "http://127.0.0.1:18789/v1"   # OpenClaw 本地网关地址
 _HARDCODED_LLM_API_KEY = "5660253643d561fbe375850cf9a66aa748aa1f2cc4bb6369"    # OpenClaw Token
-_HARDCODED_LLM_MODEL = "bailian/qwen3.5-plus"      # 默认模型 (阿里云百炼通义千问)
+_HARDCODED_LLM_MODEL = "minimax-portal/MiniMax-M2.7"      # 默认模型 (MiniMax M2.7)
 _HARDCODED_ASR_API_KEY = ""    # ASR API Key (暂时留空)
 _HARDCODED_ASR_ENGINE = "openai_whisper"  # 默认使用 OpenAI Whisper
 

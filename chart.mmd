@@ -5,6 +5,24 @@ graph LR
     classDef loop fill:#8b5cf6,stroke:#5b21b6,stroke-width:2px,color:#fff,rx:8px,ry:8px;
     classDef sys fill:#374151,stroke:#111827,stroke-width:2px,color:#fff,rx:8px,ry:8px;
 
+    subgraph Workflow_0 [0. 设备自动检测与连接]
+        T_Start["[启动] 设备工厂初始化"]:::trigger --> IF_DeviceType{"[判断] 配置指定设备类型?"}:::ifNode
+        IF_DeviceType -->|强制iOS| A_IOS_Detect["[执行] 扫描WDA设备 + 音频设备"]:::action
+        IF_DeviceType -->|强制Android| A_Android_Detect["[执行] ADB设备检测与连接"]:::action
+        IF_DeviceType -->|auto| A_Auto_IOS["[执行] 优先扫描iOS设备"]:::action
+        A_Auto_IOS --> IF_IOS_Found{"[判断] 发现iOS设备?"}:::ifNode
+        IF_IOS_Found -->|是| A_IOS_Detect
+        IF_IOS_Found -->|否| A_Android_Detect
+        A_IOS_Detect --> IF_IOS_Ready{"[判断] iOS设备就绪?"}:::ifNode
+        A_Android_Detect --> IF_Android_Ready{"[判断] Android设备就绪?"}:::ifNode
+        IF_IOS_Ready -->|是| Sys_IOS_Mount["[挂载] AppleDeviceController"]:::sys
+        IF_IOS_Ready -->|否| Sys_Error["[阻断] 设备初始化失败"]:::sys
+        IF_Android_Ready -->|是| Sys_Android_Mount["[挂载] ADBController + UIA2"]:::sys
+        IF_Android_Ready -->|否| Sys_Error
+        Sys_IOS_Mount --> T_Boot
+        Sys_Android_Mount --> T_Boot
+    end
+
     subgraph Workflow_1 [1. 脚手架启动]
         T_Boot["[启动] 执行 ./start.sh"]:::trigger --> A_EnvCheck["[执行] 检查依赖配置"]:::action
         A_EnvCheck --> IF_Env{"[判断] 配置正常?"}:::ifNode
@@ -19,9 +37,9 @@ graph LR
 
     subgraph Workflow_2 [2. DI 资源依赖注入]
         T_Main --> C_DI["[执行] 资源单例实例化"]:::action
-        C_DI --> C_ADB["[挂载] ADB与UIA2桥接"]:::action
-        C_DI --> C_OCR["[挂载] EasyOCR识别引擎"]:::action
-        C_DI --> C_Queues["[挂载] 三大无锁Queue"]:::action
+        C_DI --> C_Device["[挂载] DeviceController (iOS/Android)"]:::action
+        C_Device --> C_OCR["[挂载] EasyOCR识别引擎"]:::action
+        C_OCR --> C_Queues["[挂载] 三大无锁Queue"]:::action
     end
 
     subgraph Workflow_3 [3. 五大核心异步并行线程网]
