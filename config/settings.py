@@ -7,12 +7,12 @@ from utils.logger import setup_logger
 logger = setup_logger(__name__)
 
 # ====== 默认值区域 ======
-# OpenClaw 本地网关配置
-_HARDCODED_LLM_API_BASE = "http://127.0.0.1:18789/v1"   # OpenClaw 本地网关地址
-_HARDCODED_LLM_API_KEY = "5660253643d561fbe375850cf9a66aa748aa1f2cc4bb6369"    # OpenClaw 本地网关 Token
-_HARDCODED_LLM_MODEL = "bailian/qwen3.5-plus"      # OpenClaw 模型格式：provider/model_id
-_HARDCODED_ASR_API_KEY = ""    # 需在 .env 中配置
-_HARDCODED_ASR_ENGINE = "cloud"
+# 小米 MiMo-V2-Pro 大模型配置
+_HARDCODED_LLM_API_BASE = "https://token-plan-cn.xiaomimimo.com/v1"   # 小米大模型 API 地址
+_HARDCODED_LLM_API_KEY = "tp-c24qu4xnmr728wbrewh17qyiaggn1yp0kue4l2q2b1dbz4ml3"    # 小米大模型 API Key
+_HARDCODED_LLM_MODEL = "MiMo-V2-Pro"      # 小米大模型
+_HARDCODED_ASR_API_KEY = ""    # 小米 Xiaomi MiMo-V2-TTS
+_HARDCODED_ASR_ENGINE = "xiaomi_mimo_tts"
 
 
 class AppConfig:

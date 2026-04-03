@@ -9,7 +9,7 @@ def test_connection():
     try:
         config = AppConfig.from_env()
         print("=" * 60)
-        print("🔧 LLM 连接测试 (OpenClaw 兼容接口)")
+        print("🔧 LLM 连接测试 (小米大模型 MiMo-V2-Pro)")
         print("=" * 60)
         print(f"API Base: {config.LLM_API_BASE}")
         print(f"API Key : {config.LLM_API_KEY[:20]}{'...' if len(config.LLM_API_KEY) > 20 else ''}")
@@ -37,10 +37,12 @@ def test_connection():
         
     except Exception as e:
         print(f"\n❌ 连接失败！异常信息: {str(e)}")
-        print("\n🔍 故障排查：")
-        print("1. OpenClaw 本地网关是否启动？（http://127.0.0.1:18789）")
-        print("2. Token 是否正确？")
-        print("3. 模型名称格式是否正确？（provider/model_id）")
+        print("\n🔍 故障排查（小米大模型）：")
+        print("1. 确认小米大模型 API Key 是否正确且没有过期")
+        print("2. 确认模型名称是否为 'MiMo-V2-Pro'")
+        print("3. 确认 API 地址是否为 'https://token-plan-cn.xiaomimimo.com/v1'")
+        print("4. 检查网络连接是否正常")
+        print("5. 如有 403 错误，可能是 Key 权限问题，请重新获取或验证")
         return False
 
 if __name__ == '__main__':

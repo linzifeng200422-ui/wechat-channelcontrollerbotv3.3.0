@@ -51,7 +51,7 @@ nano .env  # 或用任意文本编辑器
 
 | 变量 | 说明 | 示例 |
 |------|------|------|
-| `LLM_API_KEY` | OpenClaw Token | `5660253643d561fbe375850cf9a66aa748aa...` |
+| `LLM_API_KEY` | 小米大模型 API Key | `tp-c24qu4xnmr728wbrewh17qyiaggn1yp0kue4l2q2b1dbz4ml3` |
 | `BOT_NICKNAME` | **你的微信昵称** | `小明` |
 
 > ⚠️ `BOT_NICKNAME` 必须准确填写，否则机器人会回复自己的弹幕导致死循环！
@@ -60,17 +60,16 @@ nano .env  # 或用任意文本编辑器
 
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
-| `LLM_API_BASE` | OpenClaw 网关地址 | `http://127.0.0.1:18789/v1` |
-| `LLM_MODEL` | 模型名称（OpenClaw 格式） | `bailian/qwen3.5-plus` |
+| `LLM_API_BASE` | 小米大模型 API 地址 | `https://token-plan-cn.xiaomimimo.com/v1` |
+| `LLM_MODEL` | 大模型名称 | `MiMo-V2-Pro` |
 | `REPLY_COOLDOWN` | 回复冷却(秒) | `5` |
 | `BOT_PERSONA` | AI 人设提示词 | 热心粉丝 |
 
-**OpenClaw 模型名称示例：**
+**小米大模型配置说明：**
 ```
-bailian/qwen3.5-plus          # 阿里云百炼 通义千问 3.5
-openai/gpt-4                  # OpenAI GPT-4
-deepseek/deepseek-chat        # DeepSeek
-anthropic/claude-3-sonnet     # Anthropic Claude
+API 地址: https://token-plan-cn.xiaomimimo.com/v1
+模型: MiMo-V2-Pro
+ASR: Xiaomi MiMo-V2-TTS (语音文本处理)
 ```
 
 ### 第 3 步：启动
