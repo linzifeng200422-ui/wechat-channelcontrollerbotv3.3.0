@@ -203,11 +203,12 @@ class IOSAudioASRTest:
         try:
             config = AppConfig()
 
-            # 初始化音频监听器（强制使用iOS音频）
+            # 初始化音频监听器（强制使用SCK引擎和本地ASR）
             logger.info("🎧 初始化音频监听器...")
             self.audio_listener = AudioListener(
-                force_engine="ios_audio",  # 使用iOS音频引擎
-                app_config=config
+                force_engine="sck",  # 使用SCK引擎捕获macOS系统音频
+                app_config=config,
+                asr_engine="local"  # 使用本地FunASR
             )
 
             logger.info(f"🎵 音频引擎: {self.audio_listener.engine}")
@@ -230,9 +231,9 @@ class IOSAudioASRTest:
             return False
 
     def run_3min_live_test(self):
-        """测试6：3分钟直播间语音识别测试"""
+        """测试6：2分钟直播间语音识别测试"""
         logger.info("=" * 60)
-        logger.info("🎬 测试6：3分钟直播间语音识别测试")
+        logger.info("🎬 测试6：2分钟直播间语音识别测试")
         logger.info("=" * 60)
 
         if not self.audio_listener:
@@ -241,17 +242,17 @@ class IOSAudioASRTest:
 
         try:
             start_time = time.time()
-            end_time = start_time + 180  # 3分钟
+            end_time = start_time + 120  # 2分钟
 
-            logger.info("🎬 开始3分钟直播间语音识别测试...")
+            logger.info("🎬 开始2分钟直播间语音识别测试...")
             logger.info("🎙️ 请确保iPhone正在播放直播间声音")
-            logger.info("⏰ 测试将持续3分钟，期间会实时显示识别结果")
+            logger.info("⏰ 测试将持续2分钟，期间会实时显示识别结果")
 
             initial_count = len(self.recognized_texts)
 
             while time.time() < end_time:
                 elapsed = int(time.time() - start_time)
-                remaining = 180 - elapsed
+                remaining = 120 - elapsed
 
                 if elapsed % 30 == 0:  # 每30秒报告一次进度
                     current_count = len(self.recognized_texts)
@@ -265,17 +266,17 @@ class IOSAudioASRTest:
             total_recognitions = final_count - initial_count
 
             logger.info("=" * 60)
-            logger.info("🎬 3分钟测试完成！")
+            logger.info("🎬 2分钟测试完成！")
             logger.info(f"📊 统计结果:")
             logger.info(f"   🎙️ 累计识别语音: {total_recognitions} 条")
             logger.info(f"   📝 总识别文本数: {final_count} 条")
-            logger.info(f"   ⏱️ 平均识别频率: {total_recognitions / 3:.1f} 条/分钟")
+            logger.info(f"   ⏱️ 平均识别频率: {total_recognitions / 2:.1f} 条/分钟")
 
             if total_recognitions > 0:
                 logger.info("✅ 语音识别功能正常！")
                 return True
             else:
-                logger.warning("⚠️ 在3分钟测试期间未识别到语音")
+                logger.warning("⚠️ 在2分钟测试期间未识别到语音")
                 logger.info("💡 请检查：")
                 logger.info("   1. iPhone是否正在播放声音")
                 logger.info("   2. 音频设备连接是否正常")
@@ -283,7 +284,7 @@ class IOSAudioASRTest:
                 return False
 
         except Exception as e:
-            logger.error(f"❌ 3分钟测试失败: {e}")
+            logger.error(f"❌ 2分钟测试失败: {e}")
             return False
 
     def cleanup(self):
