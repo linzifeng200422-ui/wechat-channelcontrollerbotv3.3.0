@@ -7,12 +7,12 @@ from utils.logger import setup_logger
 logger = setup_logger(__name__)
 
 # ====== 默认值区域 ======
-# 小米 MiMo-V2-Pro 大模型配置 (OpenAI 兼容接口)
-_HARDCODED_LLM_API_BASE = "https://api.xiaomimimo.com/v1"   # 小米大模型 OpenAI 兼容接口
-_HARDCODED_LLM_API_KEY = "tp-c24qu4xnmr728wbrewh17qyiaggn1yp0kue4l2q2b1dbz4ml3"    # 小米大模型 API Key
-_HARDCODED_LLM_MODEL = "Xiaomi MiMo-V2-Pro"      # 小米大模型
-_HARDCODED_ASR_API_KEY = ""    # 小米 Xiaomi MiMo-V2-TTS
-_HARDCODED_ASR_ENGINE = "xiaomi_mimo_tts"
+# OpenClaw 本地网关配置 (推荐)
+_HARDCODED_LLM_API_BASE = "http://127.0.0.1:18789/v1"   # OpenClaw 本地网关地址
+_HARDCODED_LLM_API_KEY = "5660253643d561fbe375850cf9a66aa748aa1f2cc4bb6369"    # OpenClaw Token
+_HARDCODED_LLM_MODEL = "bailian/qwen3.5-plus"      # 默认模型 (阿里云百炼通义千问)
+_HARDCODED_ASR_API_KEY = ""    # ASR API Key (暂时留空)
+_HARDCODED_ASR_ENGINE = "openai_whisper"  # 默认使用 OpenAI Whisper
 
 
 class AppConfig:
