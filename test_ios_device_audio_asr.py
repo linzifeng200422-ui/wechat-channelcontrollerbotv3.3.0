@@ -207,8 +207,7 @@ class IOSAudioASRTest:
             logger.info("🎧 初始化音频监听器...")
             self.audio_listener = AudioListener(
                 force_engine="sck",  # 使用SCK引擎捕获macOS系统音频
-                app_config=config,
-                asr_engine="local"  # 使用本地FunASR
+                asr_engine="local"  # 明确指定使用本地FunASR
             )
 
             logger.info(f"🎵 音频引擎: {self.audio_listener.engine}")
