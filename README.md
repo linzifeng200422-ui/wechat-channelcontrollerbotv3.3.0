@@ -51,7 +51,7 @@ nano .env  # 或用任意文本编辑器
 
 | 变量 | 说明 | 示例 |
 |------|------|------|
-| `LLM_API_KEY` | OpenClaw Token | `5660253643d561fbe375850cf9a66aa748aa1f2cc4bb6369` |
+| `LLM_API_KEY` | MiniMax API Key | `your_minimax_api_key_here` |
 | `BOT_NICKNAME` | **你的微信昵称** | `小明` |
 
 > ⚠️ `BOT_NICKNAME` 必须准确填写，否则机器人会回复自己的弹幕导致死循环！
@@ -60,15 +60,16 @@ nano .env  # 或用任意文本编辑器
 
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
-| `LLM_API_BASE` | OpenClaw 本地网关地址 | `http://127.0.0.1:18789/v1` |
-| `LLM_MODEL` | 大模型名称 | `bailian/qwen3.5-plus` |
+| `LLM_API_BASE` | MiniMax API 地址 | `https://api.minimax.chat/v1` |
+| `LLM_MODEL` | 大模型名称 | `MiniMax-M2.7` |
 | `REPLY_COOLDOWN` | 回复冷却(秒) | `5` |
 | `BOT_PERSONA` | AI 人设提示词 | 热心粉丝 |
 
-**OpenClaw 本地网关配置说明：**
+**MiniMax API 配置说明：**
 ```
-API 地址: http://127.0.0.1:18789/v1 (本地网关)
-模型: bailian/qwen3.5-plus (阿里云百炼通义千问)
+API 地址: https://api.minimax.chat/v1 (国内) 或 https://api.minimax.io/v1 (海外)
+模型: MiniMax-M2.7
+获取 API Key: https://platform.minimax.chat
 ASR: OpenAI Whisper (云端语音识别)
 ```
 

@@ -7,10 +7,11 @@ from utils.logger import setup_logger
 logger = setup_logger(__name__)
 
 # ====== 默认值区域 ======
-# OpenClaw 本地网关配置 (推荐)
-_HARDCODED_LLM_API_BASE = "http://127.0.0.1:18789/v1"   # OpenClaw 本地网关地址
-_HARDCODED_LLM_API_KEY = "5660253643d561fbe375850cf9a66aa748aa1f2cc4bb6369"    # OpenClaw Token
-_HARDCODED_LLM_MODEL = "minimax-portal/MiniMax-M2.7"      # 默认模型 (MiniMax M2.7)
+# MiniMax 直接API配置 (参考OpenClaw配置方式)
+_HARDCODED_LLM_API_BASE = "https://api.minimax.chat/v1"   # MiniMax API地址 (国内)
+# _HARDCODED_LLM_API_BASE = "https://api.minimax.io/v1"  # MiniMax API地址 (海外)
+_HARDCODED_LLM_API_KEY = ""    # 需要用户在 .env 中配置 MiniMax API Key
+_HARDCODED_LLM_MODEL = "MiniMax-M2.7"      # MiniMax M2.7 模型
 _HARDCODED_ASR_API_KEY = ""    # ASR API Key (暂时留空)
 _HARDCODED_ASR_ENGINE = "openai_whisper"  # 默认使用 OpenAI Whisper
 
