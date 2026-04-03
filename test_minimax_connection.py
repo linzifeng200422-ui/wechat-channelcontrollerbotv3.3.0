@@ -21,7 +21,7 @@ logger = setup_logger(__name__)
 
 def test_minimax_connection():
     """测试 MiniMax API 连接"""
-    config = AppConfig()
+    config = AppConfig.from_env()
 
     # 检查配置
     if not config.LLM_API_KEY or config.LLM_API_KEY == "your_minimax_api_key_here":
