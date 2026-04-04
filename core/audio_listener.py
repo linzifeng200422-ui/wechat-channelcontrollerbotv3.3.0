@@ -277,180 +277,111 @@ class AudioListener:
 
     def _process_audio_thread_cloud(self):
         """
-        云端引擎：DashScope Paraformer 持续流式推送模式（方案 B）
+        云端引擎：小米 MiMo Omni 批量识别模式
 
-        保持一个 WebSocket 长连接，音频 chunk 从队列出来后立刻推送，
-        不积攒不等待。DashScope 回调中实时输出识别结果。
-        WebSocket 断开自动重连，连续失败 5 次降级到本地 FunASR。
+        音频 chunk 积累到一定量后批量发送，避免 API 调用过于频繁。
+        支持 OpenAI 兼容格式的音频识别 API。
         """
-        logger.info("语音推断线程已启动 (持续流式推送)。")
+        logger.info("语音推断线程已启动 (小米 MiMo Omni 批量模式)。")
 
-        # 导入 dashscope SDK
-        try:
-            import dashscope
-            from dashscope.audio.asr import Recognition, RecognitionCallback, RecognitionResult
-        except ImportError:
-            logger.error("未安装语音识别 SDK，请运行: pip install dashscope")
-            logger.info("自动降级到本地 FunASR...")
+        # 小米 API 配置
+        asr_key = self.app_config.ASR_API_KEY if self.app_config else os.getenv("ASR_API_KEY", "")
+        if not asr_key:
+            logger.error("未配置 ASR_API_KEY，降级到本地 FunASR...")
             self._init_asr_model()
             if self.model is not None:
                 self._process_audio_thread_local()
             return
 
-        # 设置 ASR 专用 key（标准百炼 key，直连 dashscope.aliyuncs.com）
-        asr_key = self.app_config.ASR_API_KEY if self.app_config else os.getenv("ASR_API_KEY", "")
-        if asr_key:
-            dashscope.api_key = asr_key
-        logger.info("DashScope ASR Key 已配置 (前6位: %s...)", asr_key[:6] if asr_key else "空")
+        logger.info("小米 MiMo ASR Key 已配置 (前6位: %s...)", asr_key[:6] if asr_key else "空")
 
-        # 回调：收到完整句子时触发上层 callback
-        asr_callback_ref = self
+        # OpenAI 兼容客户端
+        try:
+            from openai import OpenAI
+        except ImportError:
+            logger.error("未安装 openai SDK，请运行: pip install openai")
+            self._init_asr_model()
+            if self.model is not None:
+                self._process_audio_thread_local()
+            return
 
-        class _ASRCallback(RecognitionCallback):
-            def __init__(self):
-                self.connected = False
-                self.error_occurred = False
-                # 静音断连标记：code44 触发时置 True，外层循环据此等 3s 后静默重连
-                self.silence_disconnect = False
+        client = OpenAI(
+            api_key=asr_key,
+            base_url="https://api.xiaomimimo.com/v1"
+        )
 
-            def on_open(self):
-                self.connected = True
-                self.silence_disconnect = False
-                logger.info("DashScope WebSocket 已连接")
-
-            def on_close(self):
-                self.connected = False
-                logger.info("DashScope WebSocket 已关闭")
-
-            def on_complete(self):
-                logger.debug("DashScope 识别完成")
-
-            def on_event(self, result):
-                sentence = result.get_sentence()
-                if sentence:
-                    text = sentence.get("text", "").strip()
-                    is_end = RecognitionResult.is_sentence_end(sentence)
-                    if text and is_end:
-                        logger.info("[Cloud ASR]: %s", text)
-                        if asr_callback_ref.callback:
-                            asr_callback_ref.callback(text)
-
-            def on_error(self, result):
-                # code=44 (NO_VALID_AUDIO_ERROR) 是静音时的正常行为，不计入错误
-                if getattr(result, 'status_code', None) == 44:
-                    logger.debug("DashScope ASR 静音断开 (code=44)，将等 3s 后静默重连")
-                    self.silence_disconnect = True
-                    self.connected = False  # 触发外层重连，但不标记为错误
-                    return
-                self.error_occurred = True
-                logger.warning("DashScope ASR 错误: %s (code=%s)",
-                               result.message, result.status_code)
-
+        # 批次参数
+        BATCH_SECONDS = 3.0  # 每 3 秒音频发送一次识别
+        buffer: list = []
+        last_send = time.time()
         _cloud_failures = 0
-        rec = None
-        cb = None
-
-        def _start_ws():
-            """建立 WebSocket 连接"""
-            nonlocal rec, cb
-            cb = _ASRCallback()
-            rec = Recognition(
-                model="paraformer-realtime-v2",
-                callback=cb,
-                format="pcm",
-                sample_rate=self.sample_rate,
-            )
-            rec.start()
-            # 等连接建立（最多 2 秒）
-            for _ in range(20):
-                if cb.connected:
-                    return True
-                time.sleep(0.1)
-            return cb.connected
-
-        def _stop_ws():
-            """安全关闭 WebSocket"""
-            nonlocal rec
-            if rec:
-                try:
-                    rec.stop()
-                except Exception:
-                    pass
-                rec = None
-
-        # 首次建立连接
-        logger.info("正在建立 DashScope WebSocket 长连接...")
-        if not _start_ws():
-            logger.error("DashScope WebSocket 连接失败，降级到批次模式")
-            _cloud_failures += 1
-
-        # 持续推送循环：每个 chunk 立即推送，不积攒
-        silence_count = 0
-        MAX_SILENCE_BEFORE_RECONNECT = 300  # 静音 30 秒后重连（300 * 0.1s）
+        MAX_FAILURES = 5
 
         while self.is_running:
             try:
                 chunk = self.audio_queue.get(timeout=0.5)
+                buffer.append(chunk)
             except queue.Empty:
-                silence_count += 5  # 0.5s timeout = 5 个 0.1s chunk
-                # 长时间静音后断开重连节省资源
-                if silence_count > MAX_SILENCE_BEFORE_RECONNECT and rec:
-                    logger.debug("长时间静音，断开 WS 等待有声音再重连")
-                    _stop_ws()
-                continue
+                pass
 
-            # 有音频数据，检查 WS 是否存活
-            if rec is None or (cb and not cb.connected) or (cb and cb.error_occurred):
-                # 判断是否为 code44 静音断连（不计入失败计数，静默等 3s 再重连）
-                is_silence = cb and cb.silence_disconnect
-                _stop_ws()
-                if is_silence:
-                    logger.debug("静音断连(code44)，等待 3s 后静默重连...")
-                    time.sleep(3)
-                else:
-                    logger.info("WebSocket 需要重连...")
-                if _start_ws():
-                    if not is_silence:
-                        _cloud_failures = 0
-                    logger.info("WebSocket 重连成功")
-                else:
-                    if not is_silence:
-                        # 只有非静音断连(非 code44)才递增失败计数
-                        _cloud_failures += 1
-                        logger.warning("WebSocket 重连失败 (连续 %d 次)", _cloud_failures)
-                        if _cloud_failures >= 5:
-                            break
-                    else:
-                        logger.debug("静音重连失败，不计入失败计数，稍后再试")
-                    time.sleep(1)
+            # 检查是否需要发送批次
+            elapsed = time.time() - last_send
+            if elapsed >= BATCH_SECONDS and buffer:
+                audio_block = np.concatenate(buffer)
+                buffer = []
+                last_send = time.time()
+
+                # 过滤静音：RMS < 0.005 跳过
+                rms = float(np.sqrt(np.mean(audio_block ** 2)))
+                if rms < 0.005:
+                    logger.debug("静音 (RMS=%.4f)，跳过识别", rms)
                     continue
 
-            silence_count = 0
+                # 转换为 WAV 格式（base64 编码）
+                import base64
+                wav_bytes = self._pcm_to_wav_bytes(audio_block)
+                audio_b64 = base64.b64encode(wav_bytes).decode('utf-8')
 
+                # 调用小米 API
+                try:
+                    completion = client.chat.completions.create(
+                        model="mimo-v2-omni",
+                        messages=[
+                            {
+                                "role": "user",
+                                "content": [
+                                    {
+                                        "type": "input_audio",
+                                        "input_audio": {
+                                            "data": audio_b64,
+                                            "format": "wav"
+                                        }
+                                    },
+                                    {
+                                        "type": "text",
+                                        "text": "请识别音频中的文字内容，直接输出识别结果，不要其他解释。"
+                                    }
+                                ]
+                            }
+                        ],
+                        max_completion_tokens=256
+                    )
 
+                    _cloud_failures = 0  # 成功后重置失败计数
+                    response_text = completion.choices[0].message.content.strip()
+                    if response_text and self.callback:
+                        logger.info("[Cloud ASR]: %s", response_text)
+                        self.callback(response_text)
 
-            # float32 [-1,1] → int16 字节流，立刻推送
-            try:
-                int16_bytes = (chunk * 32767).astype(np.int16).tobytes()
-                rec.send_audio_frame(int16_bytes)
-            except Exception as e:
-                logger.warning("推送音频帧失败: %s", str(e)[:80])
-                # 标记需要重连
-                if cb:
-                    cb.error_occurred = True
-
-        # 清理
-        _stop_ws()
-
-        # 连续失败 5 次，降级到本地 FunASR
-        if _cloud_failures >= 5:
-            logger.error("云端 ASR 连续失败 %d 次，自动降级到本地 FunASR...", _cloud_failures)
-            self._init_asr_model()
-            if self.model is not None:
-                self._process_audio_thread_local()
-                return
-            else:
-                logger.error("本地 FunASR 也不可用")
+                except Exception as e:
+                    _cloud_failures += 1
+                    logger.warning("小米 ASR 调用失败 (%d/%d): %s", _cloud_failures, MAX_FAILURES, str(e)[:100])
+                    if _cloud_failures >= MAX_FAILURES:
+                        logger.error("云端 ASR 连续失败 %d 次，降级到本地 FunASR...", MAX_FAILURES)
+                        self._init_asr_model()
+                        if self.model is not None:
+                            self._process_audio_thread_local()
+                        return
 
         logger.info("云端推断线程已退出。")
 
