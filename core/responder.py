@@ -573,6 +573,51 @@ class Responder:
     logger.warning("⚠️ CV 双图差分判定失败：未在跳变区域追踪到专属绿色标记特征！")
     return False
 
+  def _verify_sent_by_danmu_ocr(self, sent_text: str) -> bool:
+    """
+    iOS 专用验证：通过 OCR 扫描弹幕区域，检查自己发的消息是否出现在弹幕列表里。
+    比 CV 绿色标记更可靠，适用于 iOS 视频号没有绿色标记的情况。
+    """
+    if not sent_text:
+      return False
+
+    try:
+      # 等待弹幕滚动上来
+      time.sleep(0.5)
+
+      # 截图并扫描弹幕区域（屏幕下半部分）
+      img = self.adb.screenshot()
+      if not img:
+        logger.warning("⚠️ iOS OCR 验证：截图失败")
+        return False
+
+      # 取弹幕区域 OCR（下半屏，弹幕集中在中下部）
+      h, w = img.height, img.width
+      danmu_results = self._ocr_service.scan_region(img, y_start_ratio=0.4, conf_threshold=0.25)
+
+      if not danmu_results:
+        logger.warning("⚠️ iOS OCR 验证：弹幕区域未识别到任何文字")
+        return False
+
+      # 提取所有识别出的文本
+      recognized_texts = [text.strip() for (_, text, _) in danmu_results if text.strip()]
+      logger.debug("📸 iOS OCR 弹幕区域识别到: %s", recognized_texts[:5])
+
+      # 模糊匹配：检查自己发的消息的关键字是否出现在弹幕列表
+      # 取发送内容的前 6 个字符作为关键词（避开可能被 OCR 误识别的部分）
+      keywords = sent_text[:min(8, len(sent_text))]
+      for recognized in recognized_texts:
+        if keywords in recognized or sent_text[:4] in recognized:
+          logger.info("✅ iOS OCR 验证成功：检测到发送的消息出现在弹幕区")
+          return True
+
+      logger.warning("⚠️ iOS OCR 验证：未在弹幕区找到发送的内容（识别到 %d 条）", len(recognized_texts))
+      return False
+
+    except Exception as e:
+      logger.warning("⚠️ iOS OCR 验证异常: %s", e)
+      return False
+
 
   def _try_click_suggestion(self) -> bool:
     """扫描直播间底部的推荐弹幕气泡 → 点击 → 填入文字 → 点击发送 → 验证。"""
@@ -873,10 +918,9 @@ class Responder:
       self.adb.tap(w_tmp // 2, int(h_tmp * 0.15))
     time.sleep(0.3)
 
-    # 步骤 8: 验证发送成功
-    img_after_send = self.adb.screenshot()
-    if not self._verify_sent_text(img_before, img_after_send):
-      logger.warning("⚠️ iOS: CV 未检测到发送成功标记")
+    # 步骤 8: 验证发送成功 — iOS 用 OCR 弹幕验证（无绿色标记）
+    if not self._verify_sent_by_danmu_ocr(reply_text):
+      logger.warning("⚠️ iOS: OCR 未在弹幕区检测到发送的消息")
       return False
 
     return True
