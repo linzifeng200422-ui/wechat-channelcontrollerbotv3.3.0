@@ -341,6 +341,8 @@ class AudioListener:
                 import base64
                 wav_bytes = self._pcm_to_wav_bytes(audio_block)
                 audio_b64 = base64.b64encode(wav_bytes).decode('utf-8')
+                # 添加 MIME 前缀（官方要求格式）
+                audio_data = f"data:audio/wav;base64,{audio_b64}"
 
                 # 调用小米 API（按官方示例格式）
                 try:
@@ -349,7 +351,7 @@ class AudioListener:
                         messages=[
                             {
                                 "role": "system",
-                                "content": "You are MiMo, an AI assistant developed by Xiaomi."
+                                "content": "You are MiMo, an AI assistant developed by Xiaomi. Today is date: Tuesday, December 16, 2025."
                             },
                             {
                                 "role": "user",
@@ -357,8 +359,7 @@ class AudioListener:
                                     {
                                         "type": "input_audio",
                                         "input_audio": {
-                                            "data": audio_b64,
-                                            "format": "wav"
+                                            "data": audio_data
                                         }
                                     },
                                     {
@@ -372,7 +373,9 @@ class AudioListener:
                     )
 
                     _cloud_failures = 0  # 成功后重置失败计数
-                    response_text = completion.choices[0].message.content.strip()
+                    # MiMo 返回内容可能在 reasoning_content 或 content 字段
+                    msg = completion.choices[0].message
+                    response_text = (msg.reasoning_content or msg.content or "").strip()
                     if response_text and self.callback:
                         logger.info("[Cloud ASR]: %s", response_text)
                         self.callback(response_text)
