@@ -304,16 +304,16 @@ class AppleDeviceController:
                 pass
 
     def press_back(self):
-        """iOS 没有实体返回键，用屏幕左边缘滑动代替"""
+        """iOS 没有实体返回键，点击屏幕 2/3 高度处收起键盘/弹窗"""
         if not self._client:
             return
         try:
             w = self._client.window_size().width
             h = self._client.window_size().height
-            # 从左边缘向右滑动
-            self._client.swipe(10, h // 2, w // 3, h // 2, duration=0.2)
+            # 点击屏幕中央、2/3 高度处
+            self._client.tap(w // 2, int(h * 2 / 3))
         except Exception as e:
-            logger.debug("iOS 返回手势失败: %s", e)
+            logger.debug("iOS press_back 手势失败: %s", e)
 
     def find_element(self, text: str) -> Optional[str]:
         """通过 WDA 的 UI 树查找文字元素，返回坐标字符串 'x,y'"""
