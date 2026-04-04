@@ -137,20 +137,20 @@ def check_dependencies():
     print("-" * 50)
 
     required_packages = [
-        "wda",      # WebDriverAgent客户端
-        "pyaudio",  # 音频处理
-        "pillow",   # 图像处理
-        "requests", # HTTP请求
+        ("wda", "wda"),      # WebDriverAgent客户端
+        ("pyaudio", "pyaudio"),  # 音频处理
+        ("pillow", "PIL"),    # 图像处理 (pip名→import名)
+        ("requests", "requests"), # HTTP请求
     ]
 
     missing = []
-    for package in required_packages:
+    for pip_name, import_name in required_packages:
         try:
-            __import__(package)
-            print(f"✅ {package}")
+            __import__(import_name)
+            print(f"✅ {pip_name}")
         except ImportError:
-            print(f"❌ {package} (缺失)")
-            missing.append(package)
+            print(f"❌ {pip_name} (缺失)")
+            missing.append(pip_name)
 
     if missing:
         print(f"\n💡 安装缺失的依赖: pip install {' '.join(missing)}")
