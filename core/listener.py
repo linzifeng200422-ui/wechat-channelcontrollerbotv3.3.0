@@ -169,7 +169,7 @@ class DanmuListener:
     """
     max_attempts = 10
     retry_interval = 3  # 每 3 秒重试一次，共 30 秒
-    keywords = ["聊一聊", "说点什么", "参与讨论", "写评论"]
+    keywords = ["聊", "说点", "参与", "评论"]  # 降低匹配精度，OCR识别可能有误差
 
     for attempt in range(max_attempts):
       elapsed = attempt * retry_interval
@@ -193,7 +193,7 @@ class DanmuListener:
 
       # 2. 调用统一 OCR 接口扫描屏幕下半部
       try:
-        results = self._ocr_scan_region(img, y_start_ratio=0.5, conf_threshold=0.3)
+        results = self._ocr_scan_region(img, y_start_ratio=0.5, conf_threshold=0.1)
       except Exception as e:
         reason = f"OCR 引擎异常: {str(e)[:60]}"
         self._report(f"❌ 探测失败 - {reason}")
