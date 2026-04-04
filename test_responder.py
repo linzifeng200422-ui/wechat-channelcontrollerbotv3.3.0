@@ -2,8 +2,8 @@ import sys
 import os
 from dotenv import load_dotenv
 
-sys.path.append("/Users/linzifeng/Desktop/反重力/视频号场控机器人v2.2.9")
-load_dotenv("/Users/linzifeng/Desktop/反重力/视频号场控机器人v2.2.9/.env")
+sys.path.append("/Users/linzifeng/Desktop/反重力/视频号场控机器人v3.3.0")
+load_dotenv("/Users/linzifeng/Desktop/反重力/视频号场控机器人v3.3.0/.env")
 
 from core.responder import Responder
 from core.emotion_text import EmotionText
