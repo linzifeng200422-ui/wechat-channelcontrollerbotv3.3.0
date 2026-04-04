@@ -175,6 +175,21 @@ class DanmuListener:
       elapsed = attempt * retry_interval
       self._report(f"🔍 弹幕坐标探测中... (第{elapsed}秒/30秒，第{attempt + 1}次尝试)")
 
+      # iOS: 优先用 WDA find_element 定位按钮，比 OCR 更准确
+      if self._is_ios and hasattr(self.adb, 'find_element'):
+        for kw in keywords:
+          try:
+            pos = self.adb.find_element(kw)
+            if pos:
+              cx, cy = int(pos.split(",")[0]), int(pos.split(",")[1])
+              h, w = 1334, 750  # iOS 设备尺寸
+              btn_y = cy
+              self._dynamic_danmu_region = (0, max(0, btn_y - int(h * 0.40)), int(w * 0.70), btn_y - int(h * 0.02))
+              self._report(f"✅ 弹幕坐标探测成功！(WDA第{attempt}次) 按钮({kw})在y={btn_y}")
+              return
+          except Exception:
+            pass
+
       # 1. 尝试截图
       try:
         img = self._screenshot()
