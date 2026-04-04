@@ -370,7 +370,15 @@ class Responder:
           max_tokens=20,
           temperature=dynamic_temp
         )
-        reply = response.choices[0].message.content.strip()
+        raw_content = response.choices[0].message.content.strip()
+        # 提取最终回复：过滤掉 MiniMax/o3/o4 等模型的思考过程标签
+        # 格式: "...</think>\n\nfinal answer" 或 "...</think> final answer"
+        if '</think>' in raw_content:
+            # 取 之后的内容作为最终回复
+            parts = raw_content.split('</think>')
+            reply = parts[-1].strip()
+        else:
+            reply = raw_content
         reply = reply.strip('"\'\u201c\u201d\u2018\u2019')
         # v3.2.0: LLM 判断跳过
         if reply.upper() == "SKIP":
