@@ -351,7 +351,7 @@ class Responder:
             f"\u7d27\u5bc6\u987a\u5e94\u5f53\u524d销售阶段\uff0c\u57fa\u4e8e\u4eba\u8bbe\u81ea\u7136\u53d1\u95ee\u6216\u4e92\u52a8\u3002\n"
             f"绝不脱离你的【真实人设】基调。\n\n"
             f"【判断规则】\n"
-            f"如果主播说的话不需要回复（如简短确认、过渡语句、无关内容），只输出 SKIP。\n"
+            f"如果直播间内容不需要回复（如简短确认、过渡语句、无关内容），只输出 SKIP。\n"
             f"只有当内容有明确回复价值时（提问、介绍卖点、报价格、制造紧迫感等），才输出弹幕。\n\n"
             f"【拟真化约束】\n"
             f"1. 最大不超过 12 个字，越简短越真实。\n"
@@ -365,7 +365,7 @@ class Responder:
           messages=[
             {"role": "system", "content": context_prompt},
             {"role": "user",
-             "content": f"主播说的话：\u201c{pure_message}\u201d\n作为{chosen_persona[0]}消费者，自然回一句弹幕（12字内），或输出 SKIP："}
+             "content": f"直播间内容：\u201c{pure_message}\u201d\n作为{chosen_persona[0]}消费者，自然回一句弹幕（12字内），或输出 SKIP："}
           ],
           max_tokens=20,
           temperature=dynamic_temp
