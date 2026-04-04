@@ -157,13 +157,6 @@ class DanmuListener:
 
     # 降级: EasyOCR
     return self._ocr_service.scan_region(img, y_start_ratio=y_start_ratio, conf_threshold=conf_threshold)
-    """内部辅助：同时输出 logger 和 on_status 回调"""
-    logger.info(msg)
-    if self._on_status:
-      try:
-        self._on_status(msg)
-      except Exception:
-        pass
 
   def _detect_danmu_region(self):
     """
@@ -257,7 +250,7 @@ class DanmuListener:
         return
 
     error_msg = (
-      "⛔ 30秒内未检测到直播间弹幕区域！".replace("","") +
+      "⛔ 30秒内未检测到直播间弹幕区域！"
       "请确认：1) 设备已进入直播间 2) 屏幕底部可见「聊一聊」输入框 3) ADB 连接正常"
     )
     self._report(error_msg)
