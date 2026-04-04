@@ -342,11 +342,15 @@ class AudioListener:
                 wav_bytes = self._pcm_to_wav_bytes(audio_block)
                 audio_b64 = base64.b64encode(wav_bytes).decode('utf-8')
 
-                # 调用小米 API
+                # 调用小米 API（按官方示例格式）
                 try:
                     completion = client.chat.completions.create(
                         model="mimo-v2-omni",
                         messages=[
+                            {
+                                "role": "system",
+                                "content": "You are MiMo, an AI assistant developed by Xiaomi."
+                            },
                             {
                                 "role": "user",
                                 "content": [
@@ -359,7 +363,7 @@ class AudioListener:
                                     },
                                     {
                                         "type": "text",
-                                        "text": "请识别音频中的文字内容，直接输出识别结果，不要其他解释。"
+                                        "text": "please describe the content of the audio"
                                     }
                                 ]
                             }
