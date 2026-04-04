@@ -295,42 +295,18 @@ class AppleDeviceController:
             return False
 
     def press_enter(self):
-        """iOS 发送消息：尝试点击键盘上的「发送」或「完成」按钮"""
+        """iOS 发送消息：点击「发送」按钮"""
         if not self._client:
             return
-
-        # 方案1: 尝试在 UI 树中找「发送」按钮
         try:
             e = self._client(name="发送")
             if e.exists:
                 e.click()
                 logger.info("iOS press_enter: 点击「发送」按钮成功")
-                return
-        except Exception:
-            pass
-
-        # 方案2: 尝试在 UI 树中找「完成」按钮
-        try:
-            e = self._client(name="完成")
-            if e.exists:
-                e.click()
-                logger.info("iOS press_enter: 点击「完成」按钮成功")
-                return
-        except Exception:
-            pass
-
-        # 方案3: 找不到时，点击键盘右下角预估位置
-        # iOS 键盘的发送/完成按钮通常在右下角
-        try:
-            size = self._client.window_size()
-            w, h = size.width, size.height
-            # 点击键盘右下角区域 (屏幕底部 75%-90% 高度，右 80%-95% 宽度)
-            tap_x = int(w * 0.90)
-            tap_y = int(h * 0.85)
-            self._client.click(tap_x, tap_y)
-            logger.info(f"iOS press_enter: 点击键盘右下角 fallback ({tap_x}, {tap_y})")
+            else:
+                logger.warning("iOS press_enter: 未找到「发送」按钮")
         except Exception as e:
-            logger.debug("iOS press_enter fallback 失败: %s", e)
+            logger.debug("iOS press_enter 失败: %s", e)
 
     def press_back(self):
         """iOS 没有实体返回键，点击屏幕 2/3 高度处收起键盘/弹窗"""
