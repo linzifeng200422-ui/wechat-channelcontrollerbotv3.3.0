@@ -57,5 +57,5 @@ echo ""
 export OMP_NUM_THREADS=1
 export KMP_DUPLICATE_LIB_OK=TRUE
 
-source venv/bin/activate
+# iOS 需要使用系统 Python（/opt/homebrew/bin/python3）才能加载 wda、pyaudio 等依赖
 /opt/homebrew/bin/python3 main_gui.py

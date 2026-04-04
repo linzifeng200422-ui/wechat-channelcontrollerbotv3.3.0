@@ -6,6 +6,7 @@ main_gui.py — Web GUI 控制面板入口
 """
 import sys
 import os
+from pathlib import Path
 
 # ===== Windows SSL 证书修复 =====
 # Windows 上 Python 默认不使用系统证书库，导致 HTTPS 请求报
@@ -19,6 +20,11 @@ except ImportError:
 
 # 确保当前目录在 path 中
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# iOS 依赖（wda、pyaudio）在系统 Python，需要把 venv 的包加入 path
+venv_site = Path(__file__).parent / "venv" / "lib" / "python3.14" / "site-packages"
+if venv_site.exists():
+    sys.path.insert(0, str(venv_site))
 
 from web.app import start_web
 
