@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/opt/homebrew/bin/python3
 """
 ios_device_diagnostic.py — iOS设备连接诊断工具
 
