@@ -307,7 +307,7 @@ class AudioListener:
 
         client = OpenAI(
             api_key=asr_key,
-            base_url="https://api.xiaomimimo.com/v1"
+            base_url="https://token-plan-cn.xiaomimimo.com/v1"
         )
 
         # 批次参数
