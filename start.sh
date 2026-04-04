@@ -53,5 +53,9 @@ echo "   控制面板：http://localhost:$PORT"
 echo "   按 Ctrl+C 停止"
 echo ""
 
+# macOS OpenMP 兼容修复（防止多运行时冲突导致卡死）
+export OMP_NUM_THREADS=1
+export KMP_DUPLICATE_LIB_OK=TRUE
+
 source venv/bin/activate
-python3 main_gui.py
+/opt/homebrew/bin/python3 main_gui.py
