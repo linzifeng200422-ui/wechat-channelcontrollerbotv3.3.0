@@ -295,18 +295,19 @@ class AppleDeviceController:
             return False
 
     def press_enter(self):
-        """iOS 发送消息：点击「发送」按钮"""
+        """iOS 发送消息：点击「发送」或「send」按钮"""
         if not self._client:
             return
-        try:
-            e = self._client(name="发送")
-            if e.exists:
-                e.click()
-                logger.info("iOS press_enter: 点击「发送」按钮成功")
-            else:
-                logger.warning("iOS press_enter: 未找到「发送」按钮")
-        except Exception as e:
-            logger.debug("iOS press_enter 失败: %s", e)
+        for btn_name in ["发送", "send"]:
+            try:
+                e = self._client(name=btn_name)
+                if e.exists:
+                    e.click()
+                    logger.info("iOS press_enter: 点击「%s」按钮成功", btn_name)
+                    return
+            except Exception:
+                pass
+        logger.warning("iOS press_enter: 未找到「发送/send」按钮")
 
     def press_back(self):
         """iOS 没有实体返回键，点击屏幕 2/3 高度处收起键盘/弹窗"""
