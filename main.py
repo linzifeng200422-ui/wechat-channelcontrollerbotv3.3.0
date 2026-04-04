@@ -121,45 +121,88 @@ def main():
         # iOS 模式：跳过 scrcpy，音频由 DeviceController.start_ios_audio() 录制
         # AudioListener 监听 iOS 音频碎片目录
         def run_ios_audio_watcher():
-            """监控 iOS 音频碎片目录，将 WAV 送入 DashScope 云端 ASR"""
+            """监控 iOS 音频碎片目录，将 WAV 送入小米 MiMo 云端 ASR"""
             import glob
             import wave
+            import io
+            import base64
             import numpy as np
+            from openai import OpenAI
+
             ios_audio_dir = "/tmp/ios_audio_chunks"
             os.makedirs(ios_audio_dir, exist_ok=True)
             processed = set()
             logger.info("🎧 iOS 音频监视器启动，监听: %s", ios_audio_dir)
 
-            # iOS 文件 ASR：FunASR 离线转写（懒加载模型，首次转写时加载）
-            _funasr_model = None
+            # 小米 MiMo API 配置
+            asr_key = app_config.ASR_API_KEY if app_config else os.getenv("ASR_API_KEY", "")
+            if not asr_key:
+                logger.error("未配置 ASR_API_KEY，iOS 语音识别不可用")
+                return
+
+            client = OpenAI(
+                api_key=asr_key,
+                base_url="https://token-plan-cn.xiaomimo.com/v1"
+            )
+            logger.info("小米 MiMo ASR 已配置 (前6位: %s...)", asr_key[:6] if asr_key else "空")
 
             def _transcribe(wav_path):
-                """FunASR 离线转写单个 WAV 文件"""
-                nonlocal _funasr_model
-                if AutoModel is None:
-                    logger.error("funasr 未安装！请运行: pip install funasr")
-                    return None
+                """小米 MiMo 云端 ASR 转写单个 WAV 文件"""
                 try:
-                    if _funasr_model is None:
-                        logger.info("首次加载 FunASR paraformer-zh 模型...")
-                        _funasr_model = AutoModel(
-                            model="paraformer-zh",
-                            vad_model="fsmn-vad",
-                            punc_model="ct-punc",
-                            disable_update=True,
-                            device="cpu",
-                        )
-                        logger.info("FunASR 模型加载完成")
-                    result = _funasr_model.generate(
-                        input=wav_path,
-                        batch_size_s=300,
+                    # 读取 WAV 文件并转为 base64
+                    with wave.open(wav_path, 'rb') as wf:
+                        samples = wf.readframes(wf.getnframes())
+
+                    audio_int16 = np.frombuffer(samples, dtype=np.int16)
+                    audio_float = audio_int16.astype(np.float32) / 32768.0
+
+                    # 转 WAV bytes
+                    buf = io.BytesIO()
+                    with wave.open(buf, 'wb') as wf_out:
+                        wf_out.setnchannels(1)
+                        wf_out.setsampwidth(2)
+                        wf_out.setframerate(16000)
+                        wf_out.writeframes((audio_float * 32767).astype(np.int16).tobytes())
+                    wav_bytes = buf.getvalue()
+                    audio_b64 = base64.b64encode(wav_bytes).decode('utf-8')
+                    audio_data = f"data:audio/wav;base64,{audio_b64}"
+
+                    # 调用小米 API
+                    completion = client.chat.completions.create(
+                        model="mimo-v2-omni",
+                        messages=[
+                            {
+                                "role": "system",
+                                "content": "You are MiMo, an AI assistant developed by Xiaomi. Today is date: Tuesday, December 16, 2025."
+                            },
+                            {
+                                "role": "user",
+                                "content": [
+                                    {
+                                        "type": "input_audio",
+                                        "input_audio": {
+                                            "data": audio_data
+                                        }
+                                    },
+                                    {
+                                        "type": "text",
+                                        "text": "please describe the content of the audio"
+                                    }
+                                ]
+                            }
+                        ],
+                        max_completion_tokens=256,
+                        timeout=60
                     )
-                    if result and len(result) > 0:
-                        text = result[0].get("text", "").strip()
-                        return text if text else None
+
+                    # 获取识别结果
+                    msg = completion.choices[0].message
+                    text = (msg.reasoning_content or msg.content or "").strip()
+                    return text if text else None
+
                 except Exception as e:
-                    logger.error("FunASR 转写失败: %s", e)
-                return None
+                    logger.error("MiMo ASR 转写失败: %s", e)
+                    return None
 
             # 只处理启动后创建的 WAV 文件，忽略历史残留
             _startup_ts = time.time()
@@ -173,7 +216,7 @@ def main():
                             # 跳过启动前就存在的旧文件
                             if os.path.getmtime(wf) < _startup_ts:
                                 continue
-                            # FunASR 离线转写，拿到文字后再放队列
+                            # MiMo 云端 ASR 转写，拿到文字后再放队列
                             text = _transcribe(wf)
                             if text:
                                 logger.info("[iOS ASR]: %s", text)
