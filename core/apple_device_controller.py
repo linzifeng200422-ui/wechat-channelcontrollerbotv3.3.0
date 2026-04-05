@@ -390,10 +390,10 @@ class AppleDeviceController:
         self.stop_audio_recording()
         self._client = None
 
-    # ─── 音频录制（替代 scrcpy）───
+    # ─── 音频录制（替代 scrcpy，使用 VAD 按语音边界切分）───
 
     def start_audio_recording(self, chunk_seconds: int = 5, output_dir: str = "/tmp/ios_audio_chunks"):
-        """开启 USB 音频录制守护线程"""
+        """开启 USB 音频录制守护线程（使用 VAD 按语音边界切分）"""
         device_name = check_iphone_audio_device()
         if not device_name:
             logger.error("❌ 未找到 iPhone 音频设备，请在「音频 MIDI 设置」中启用")
@@ -401,6 +401,8 @@ class AppleDeviceController:
 
         import pyaudio
         import wave
+        import numpy as np
+        import threading
 
         self._is_recording = True
         self._pa = pyaudio.PyAudio()
@@ -420,18 +422,68 @@ class AppleDeviceController:
 
         os.makedirs(output_dir, exist_ok=True)
 
-        def record_loop():
-            CHUNK = 1024
-            FORMAT = pyaudio.paInt16
-            CHANNELS = 2
-            # 尝试用设备实际采样率，兜底 44100
+        # 尝试用设备实际采样率，兜底 44100
+        try:
+            dev_info = self._pa.get_device_info_by_index(device_index)
+            RATE = int(dev_info.get('defaultSampleRate', 44100))
+        except Exception:
+            RATE = 44100
+
+        logger.info("🎧 iOS 音频录制已启动 (设备: %s, %dHz, VAD模式)", device_name, RATE)
+
+        # 动态导入 VAD（避免顶层依赖）
+        try:
+            from core.vad import VADTrigger, convert_audio_format
+        except ImportError:
+            logger.error("❌ VAD 模块导入失败，请确保 core/vad.py 存在")
+            return False
+
+        # 文件编号和锁
+        counter = [0]  # 用列表包装以便在闭包中修改
+        counter_lock = threading.Lock()
+
+        def on_speech_end(audio_16k: np.ndarray):
+            """VAD 检测到说完一句话后的回调"""
+            with counter_lock:
+                idx = counter[0]
+                counter[0] += 1
+
+            # 保存为 wav 文件（16kHz 单声道，兼容现有 web/app.py 逻辑）
+            path = f"{output_dir}/chunk_{idx}.wav"
             try:
-                dev_info = self._pa.get_device_info_by_index(device_index)
-                RATE = int(dev_info.get('defaultSampleRate', 44100))
-            except Exception:
-                RATE = 44100
-            logger.info("🎧 iOS 音频录制已启动 (设备: %s, %dHz)", device_name, RATE)
-            counter = 0
+                with wave.open(path, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)  # 16bit
+                    wf.setframerate(16000)
+                    # float32 [-1, 1] -> int16 [-32768, 32767]
+                    audio_int16 = (audio_16k * 32767).astype(np.int16)
+                    wf.writeframes(audio_int16.tobytes())
+                logger.info("🎤 语音片段已保存: %s (%.1fs)", path, len(audio_16k) / 16000)
+            except Exception as e:
+                logger.error("保存语音片段失败: %s", e)
+
+        # 启动 VAD 触发器
+        vad_trigger = VADTrigger(
+            on_speech_end=on_speech_end,
+            threshold=0.5,        # 语音概率阈值
+            min_speech_ms=300,    # 最小语音 300ms（过滤噪音）
+            min_silence_ms=500,   # 静音 500ms 判定说完
+            padding_ms=200,       # 前后各 200ms padding
+            sample_rate=16000
+        )
+        vad_trigger.start()
+
+        def record_loop():
+            CHUNK = 1024  # PyAudio 每次读取的样本数
+            FORMAT = pyaudio.paInt16
+            CHANNELS = 2  # iPhone 通常是双声道
+
+            # PyAudio chunk duration: 1024 / 44100 ≈ 23ms
+            # 我们希望每 32ms 送入 VAD 一次（VAD 的 CHUNK_SIZE = 512 @ 16kHz）
+
+            # 计算降采样和转换需要的参数
+            src_rate = RATE
+            src_channels = CHANNELS
 
             try:
                 stream = self._pa.open(
@@ -439,28 +491,38 @@ class AppleDeviceController:
                     input=True, input_device_index=device_index,
                     frames_per_buffer=CHUNK
                 )
-                logger.info("🎧 iOS 音频录制已启动 (设备: %s, 48kHz)", device_name)
+
+                # 每 32ms 的样本数（相对于原始采样率）
+                chunk_samples_original = int(src_rate * 0.032)  # 约 1411 @ 44100
 
                 while self._is_recording:
-                    frames = []
-                    for _ in range(int(RATE / CHUNK * chunk_seconds)):
-                        if not self._is_recording:
-                            break
-                        frames.append(stream.read(CHUNK, exception_on_overflow=False))
+                    # 读取约 32ms 的音频
+                    try:
+                        data = stream.read(CHUNK, exception_on_overflow=False)
+                    except Exception:
+                        continue
 
-                    if frames:
-                        path = f"{output_dir}/chunk_{counter}.wav"
-                        with wave.open(path, "wb") as wf:
-                            wf.setnchannels(CHANNELS)
-                            wf.setsampwidth(self._pa.get_sample_size(FORMAT))
-                            wf.setframerate(RATE)
-                            wf.writeframes(b"".join(frames))
-                        counter += 1
+                    # 转换为 numpy
+                    audio_original = np.frombuffer(data, dtype=np.int16)
+
+                    # 转换格式：原始采样率 -> 16kHz，双声道 -> 单声道，int16 -> float32
+                    audio_16k = convert_audio_format(
+                        audio_original,
+                        from_rate=src_rate,
+                        from_channels=src_channels,
+                        to_rate=16000,
+                        to_channels=1
+                    )
+
+                    # 送入 VAD
+                    vad_trigger.feed(audio_16k)
 
                 stream.stop_stream()
                 stream.close()
             except Exception as e:
                 logger.error("iOS 音频录制异常: %s", e)
+            finally:
+                vad_trigger.stop()
 
         self._audio_thread = __import__("threading").Thread(target=record_loop, daemon=True)
         self._audio_thread.start()
