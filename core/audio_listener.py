@@ -97,7 +97,7 @@ class AudioListener:
         SCK (ScreenCaptureKit) 从 Mac 系统层面采集音频，完全绕过手机端限制。
         """
         import platform
-        if force_engine in ["scrcpy", "sounddevice", "sck", "wasapi"]:
+        if force_engine in ["scrcpy", "sounddevice", "sck", "wasapi", "pyaudio"]:
             logger.info("强制指定音频采集引擎: %s", force_engine)
             return force_engine
 
@@ -746,6 +746,8 @@ class AudioListener:
             self._start_sck_capture()
         elif self.engine == "wasapi":
             self._start_wasapi_capture()
+        elif self.engine == "pyaudio":
+            self._start_pyaudio_capture()
         else:
             self._start_sd_capture()
 
@@ -766,6 +768,17 @@ class AudioListener:
                 self._wasapi_recorder.__exit__(None, None, None)
             except Exception:
                 pass
+        elif self.engine == "pyaudio" and hasattr(self, '_pyaudio_stream') and self._pyaudio_stream:
+            try:
+                self._pyaudio_stream.stop_stream()
+                self._pyaudio_stream.close()
+            except Exception:
+                pass
+            if hasattr(self, '_pyaudio_instance') and self._pyaudio_instance:
+                try:
+                    self._pyaudio_instance.terminate()
+                except Exception:
+                    pass
         elif self.engine == "sounddevice" and self.stream:
             try:
                 self.stream.stop()
@@ -826,6 +839,114 @@ class AudioListener:
 
         t = threading.Thread(target=_wasapi_read_loop, daemon=True, name="WASAPI-Capture")
         t.start()
+
+
+    # ==========================================
+    # PyAudio 引擎 (iPhone USB 直录，和基座一样)
+    # ==========================================
+    def _start_pyaudio_capture(self):
+        """通过 PyAudio 直接录制 iPhone USB 音频输入设备
+        
+        原理：iPhone 通过 USB 数据线连接 Mac 后，会作为一个音频输入设备出现
+        这个输入携带的是手机端的音频（包括直播间内放 + 麦克风）
+        无需 BlackHole、无需 SCK，零依赖，最稳方案
+        """
+        try:
+            import pyaudio
+        except ImportError:
+            logger.error("pyaudio 未安装，请运行: pip install pyaudio")
+            self.is_running = False
+            return
+
+        pa = pyaudio.PyAudio()
+        self._pyaudio_instance = pa
+        
+        # 找 iPhone 设备
+        device_index = None
+        try:
+            info = pa.get_host_api_info_by_index(0)
+            numdevices = info.get('deviceCount', 0)
+            for i in range(numdevices):
+                try:
+                    dev_info = pa.get_device_info_by_host_api_device_index(0, i)
+                    if dev_info.get('maxInputChannels', 0) > 0:
+                        dev_name = dev_info.get('name', '')
+                        if 'iphone' in dev_name.lower():
+                            device_index = i
+                            logger.info("找到 iPhone 音频设备: [%d] %s", i, dev_name)
+                            break
+                except Exception:
+                    continue
+        except Exception as e:
+            logger.error("枚举音频设备失败: %s", e)
+        
+        if device_index is None:
+            logger.error("未找到 iPhone 音频设备！请确认：")
+            logger.error("1. iPhone 已通过 USB 连接 Mac")
+            logger.error("2. 已在「音频 MIDI 设置」里启用 iPhone 设备")
+            self.is_running = False
+            return
+
+        # 获取设备原生采样率
+        try:
+            dev_info = pa.get_device_info_by_host_api_device_index(0, device_index)
+            native_rate = int(dev_info.get('defaultSampleRate', 44100))
+            RATE = native_rate if native_rate > 0 else 44100
+        except:
+            RATE = 44100
+
+        CHANNELS = 2
+        FORMAT = pyaudio.paInt16
+        CHUNK = 1024
+
+        logger.info("启动 PyAudio 引擎 (iPhone USB 直录)... 采样率=%d, 设备索引=%d", RATE, device_index)
+
+        try:
+            stream = pa.open(
+                format=FORMAT,
+                channels=CHANNELS,
+                rate=RATE,
+                input=True,
+                input_device_index=device_index,
+                frames_per_buffer=CHUNK
+            )
+            self._pyaudio_stream = stream
+        except Exception as e:
+            logger.error("打开 PyAudio 流失败: %s", e)
+            self.is_running = False
+            return
+
+        def _read_pyaudio():
+            logger.info("PyAudio 采集线程启动 (iPhone → PCM → 16kHz 单声道)")
+            while self.is_running:
+                try:
+                    raw_data = stream.read(CHUNK, exception_on_overflow=False)
+                    pcm_array = np.frombuffer(raw_data, dtype=np.int16).reshape(-1, 2)
+                    mono = pcm_array.mean(axis=1)
+                    if RATE != 16000:
+                        n_out = int(len(mono) * 16000 / RATE)
+                        if n_out == 0:
+                            continue
+                        x_old = np.linspace(0, 1, len(mono))
+                        x_new = np.linspace(0, 1, n_out)
+                        mono = np.interp(x_new, x_old, mono)
+                    float_data = (mono / 32768.0).astype(np.float32)
+                    self.audio_queue.put(float_data)
+                except Exception as e:
+                    if self.is_running:
+                        logger.error("PyAudio 读取异常: %s", e)
+                    break
+            logger.info("PyAudio 采集线程退出")
+
+        self.capture_thread = threading.Thread(target=_read_pyaudio, daemon=True, name="PyAudio-Capture")
+        self.capture_thread.start()
+        logger.info("✅ PyAudio 引擎启动成功 (iPhone USB 直录)")
+
+    @classmethod
+    def create_for_iphone_audio(cls, device_serial=None, **kwargs):
+        """监听 iPhone USB 音频（和苹果多模态基座一样的方式），强制 pyaudio 引擎"""
+        kwargs.setdefault("force_engine", "pyaudio")
+        return cls(device_name="iPhone", device_serial=device_serial, **kwargs)
 
 if __name__ == '__main__':
     logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
