@@ -350,7 +350,9 @@ def convert_audio_format(
 
     # 变单声道（如果需要）
     if from_channels > 1 and to_channels == 1:
-        audio = audio.reshape(-1, from_channels).mean(axis=1)
+        # 对齐到完整帧
+        total = (len(audio) // from_channels) * from_channels
+        audio = audio[:total].reshape(-1, from_channels).mean(axis=1)
 
     return audio.astype(np.float32)
 
