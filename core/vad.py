@@ -27,7 +27,7 @@ MODEL_PATH = os.path.join(MODEL_CACHE_DIR, "silero_vad.onnx")
 
 # VAD 参数
 SAMPLE_RATE = 16000
-CHUNK_SIZE = 512  # 约 32ms @ 16kHz
+CHUNK_DURATION_MS = 32  # 每个chunk的时长（毫秒）
 THRESHOLD = 0.5   # 语音概率阈值
 MIN_SPEECH_DURATION_MS = 250      # 最小语音长度
 MIN_SILENCE_DURATION_MS = 500     # 静音时长阈值（判断说完）
@@ -237,7 +237,7 @@ class VADTrigger:
                 # 超时，检查是否在静音
                 if self.is_speaking:
                     self.silence_counter += 1
-                    if self.silence_counter * CHUNK_SIZE >= self.min_silence_samples:
+                    if self.silence_counter * CHUNK_DURATION_MS >= self.min_silence_ms:
                         self._trigger_speech_end()
                 continue
 
@@ -269,7 +269,7 @@ class VADTrigger:
                     self.buffer.append(chunk)
                 else:
                     # 检查是否该结束
-                    if self.silence_counter * CHUNK_SIZE >= self.min_silence_samples:
+                    if self.silence_counter * CHUNK_DURATION_MS >= self.min_silence_ms:
                         self._trigger_speech_end()
 
         logger.info("🎤 VAD 触发器已停止")
