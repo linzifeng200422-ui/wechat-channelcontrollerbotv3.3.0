@@ -87,13 +87,11 @@ def main():
         logger.error("设备初始化失败: %s", e)
         sys.exit(1)
 
-    # iOS 模式下启动音频录制（替代 scrcpy）
+    # iOS 模式下启动音频录制（PyAudio → iPhone USB 直录，和基座一样）
     if device.is_ios:
-        logger.info("🎧 启动 iOS 音频录制通道...")
-        if device.start_ios_audio(chunk_seconds=5):
-            logger.info("✅ iOS 音频录制已启动")
-        else:
-            logger.warning("⚠️ iOS 音频录制启动失败，ASR 功能不可用")
+        logger.info("🎧 启动 iOS 音频录制 (PyAudio iPhone USB)...")
+        # 注意：这里只检查设备可用性，实际启动在 Thread 1 里
+        # （和 Android 走同一个 AudioListener 路径，只是引擎不同）
 
     # adb 变量保留名称兼容 responder，实际可能是 iOS 控制器
     adb = device
@@ -105,7 +103,6 @@ def main():
 
     responder = Responder(app_config=app_config, adb=adb)
     danmu_listener = DanmuListener(app_config=app_config, adb=adb)
-    audio_listener = AudioListener(device_serial=adb.device, asr_engine=app_config.ASR_ENGINE, app_config=app_config)
     sales_strategy = SalesStrategy(silence_timeout=60)
 
     # 2. 建立队列管道
@@ -117,133 +114,27 @@ def main():
     threads = {}
 
     # Thread 1: 录音监听
+    # iOS 用 PyAudio 直录 iPhone（和苹果多模态基座一样），Android 用原有引擎
     if device.is_ios:
-        # iOS 模式：跳过 scrcpy，音频由 DeviceController.start_ios_audio() 录制
-        # AudioListener 监听 iOS 音频碎片目录
-        def run_ios_audio_watcher():
-            """监控 iOS 音频碎片目录，将 WAV 送入小米 MiMo 云端 ASR"""
-            import glob
-            import wave
-            import io
-            import base64
-            import numpy as np
-            from openai import OpenAI
-
-            ios_audio_dir = "/tmp/ios_audio_chunks"
-            os.makedirs(ios_audio_dir, exist_ok=True)
-            processed = set()
-            logger.info("🎧 iOS 音频监视器启动，监听: %s", ios_audio_dir)
-
-            # 小米 MiMo API 配置
-            asr_key = app_config.ASR_API_KEY if app_config else os.getenv("ASR_API_KEY", "")
-            if not asr_key:
-                logger.error("未配置 ASR_API_KEY，iOS 语音识别不可用")
-                return
-
-            client = OpenAI(
-                api_key=asr_key,
-                base_url="https://token-plan-cn.xiaomimo.com/v1"
-            )
-            logger.info("小米 MiMo ASR 已配置 (前6位: %s...)", asr_key[:6] if asr_key else "空")
-
-            def _transcribe(wav_path):
-                """小米 MiMo 云端 ASR 转写单个 WAV 文件"""
-                try:
-                    # 读取 WAV 文件并转为 base64
-                    with wave.open(wav_path, 'rb') as wf:
-                        samples = wf.readframes(wf.getnframes())
-
-                    audio_int16 = np.frombuffer(samples, dtype=np.int16)
-                    audio_float = audio_int16.astype(np.float32) / 32768.0
-
-                    # 转 WAV bytes
-                    buf = io.BytesIO()
-                    with wave.open(buf, 'wb') as wf_out:
-                        wf_out.setnchannels(1)
-                        wf_out.setsampwidth(2)
-                        wf_out.setframerate(16000)
-                        wf_out.writeframes((audio_float * 32767).astype(np.int16).tobytes())
-                    wav_bytes = buf.getvalue()
-                    audio_b64 = base64.b64encode(wav_bytes).decode('utf-8')
-                    audio_data = f"data:audio/wav;base64,{audio_b64}"
-
-                    # 调用小米 API
-                    completion = client.chat.completions.create(
-                        model="mimo-v2-omni",
-                        messages=[
-                            {
-                                "role": "system",
-                                "content": "You are MiMo, an AI assistant developed by Xiaomi. Today is date: Tuesday, December 16, 2025."
-                            },
-                            {
-                                "role": "user",
-                                "content": [
-                                    {
-                                        "type": "input_audio",
-                                        "input_audio": {
-                                            "data": audio_data
-                                        }
-                                    },
-                                    {
-                                        "type": "text",
-                                        "text": "please describe the content of the audio"
-                                    }
-                                ]
-                            }
-                        ],
-                        max_completion_tokens=256,
-                        timeout=60
-                    )
-
-                    # 获取识别结果
-                    msg = completion.choices[0].message
-                    text = (msg.reasoning_content or msg.content or "").strip()
-                    return text if text else None
-
-                except Exception as e:
-                    logger.error("MiMo ASR 转写失败: %s", e)
-                    return None
-
-            # 只处理启动后创建的 WAV 文件，忽略历史残留
-            _startup_ts = time.time()
-
-            while True:
-                try:
-                    wav_files = sorted(glob.glob(f"{ios_audio_dir}/chunk_*.wav"))
-                    for wf in wav_files:
-                        if wf not in processed:
-                            processed.add(wf)
-                            # 跳过启动前就存在的旧文件
-                            if os.path.getmtime(wf) < _startup_ts:
-                                continue
-                            # MiMo 云端 ASR 转写，拿到文字后再放队列
-                            text = _transcribe(wf)
-                            if text:
-                                logger.info("[iOS ASR]: %s", text)
-                                try:
-                                    asr_text_queue.put(text, timeout=1)
-                                except queue.Full:
-                                    pass
-
-                    time.sleep(1)
-                except Exception as e:
-                    logger.error("iOS 音频监视异常: %s", e)
-                    time.sleep(3)
-
-        t_audio = threading.Thread(target=run_ios_audio_watcher, daemon=True, name="Thread-Audio-iOS")
-        t_audio.start()
-        threads["Audio"] = (t_audio, run_ios_audio_watcher)
+        audio_listener = AudioListener.create_for_iphone_audio(
+            device_serial=adb.device,
+            asr_engine=app_config.ASR_ENGINE,
+            app_config=app_config
+        )
     else:
-        # Android 模式：原有 AudioListener
-        audio_listener = AudioListener(device_serial=adb.device, asr_engine=app_config.ASR_ENGINE, app_config=app_config)
+        audio_listener = AudioListener(
+            device_serial=adb.device,
+            asr_engine=app_config.ASR_ENGINE,
+            app_config=app_config
+        )
 
-        def run_audio_listener():
-            audio_listener.start_listening(callback=lambda text: asr_text_queue.put(text))
-            while audio_listener.is_running:
-                time.sleep(1)
-        t_audio = threading.Thread(target=run_audio_listener, daemon=True, name="Thread-Audio")
-        t_audio.start()
-        threads["Audio"] = (t_audio, run_audio_listener)
+    def run_audio_listener():
+        audio_listener.start_listening(callback=lambda text: asr_text_queue.put(text))
+        while audio_listener.is_running:
+            time.sleep(1)
+    t_audio = threading.Thread(target=run_audio_listener, daemon=True, name="Thread-Audio")
+    t_audio.start()
+    threads["Audio"] = (t_audio, run_audio_listener)
 
     # Thread 2: 销售阶段策略判定
     def run_strategy():
@@ -341,11 +232,8 @@ def main():
 
     except KeyboardInterrupt:
         logger.info("收到中止信号，正在关闭系统中...")
-        if not device.is_ios:
-            audio_listener.stop_listening()
+        audio_listener.stop_listening()
         danmu_listener.stop_listening()
-        if device.is_ios:
-            device.stop_ios_audio()
         device.cleanup()
         time.sleep(1)
         logger.info("系统安全退出")
