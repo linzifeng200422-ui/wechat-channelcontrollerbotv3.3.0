@@ -5,25 +5,18 @@ Silero VAD (Voice Activity Detection) 模块
 功能：检测音频中的语音活动，按语音边界切分音频片段
 优势：精度高，自带模型，支持中文语音优化
 
-依赖：pip install torch onnxruntime
-模型：自动下载到 ~/.cache/silero_vad/ (约 50MB)
+依赖：torch, torchaudio（已在 requirements.txt 中）
 """
 
 import os
 import queue
 import threading
 import logging
-import tempfile
 from typing import Callable, Optional
 
 import numpy as np
 
 logger = logging.getLogger("vad")
-
-# Silero VAD 模型下载地址
-MODEL_URL = "https://github.com/snakers4/silero-vad/releases/download/v1.0.0/silero_vad.onnx"
-MODEL_CACHE_DIR = os.path.expanduser("~/.cache/silero_vad")
-MODEL_PATH = os.path.join(MODEL_CACHE_DIR, "silero_vad.onnx")
 
 # VAD 参数
 SAMPLE_RATE = 16000
@@ -34,29 +27,9 @@ MIN_SILENCE_DURATION_MS = 500     # 静音时长阈值（判断说完）
 PADDING_DURATION_MS = 200         # 前后padding
 
 
-def _download_model() -> str:
-    """下载 Silero VAD 模型（如果未缓存）"""
-    os.makedirs(MODEL_CACHE_DIR, exist_ok=True)
-
-    if os.path.exists(MODEL_PATH):
-        logger.info("✅ Silero VAD 模型已缓存: %s", MODEL_PATH)
-        return MODEL_PATH
-
-    logger.info("📥 首次使用，正在下载 Silero VAD 模型 (~50MB)...")
-
-    try:
-        import urllib.request
-        urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
-        logger.info("✅ Silero VAD 模型下载完成")
-        return MODEL_PATH
-    except Exception as e:
-        logger.error("❌ 模型下载失败: %s", e)
-        raise
-
-
 class SileroVAD:
     """
-    Silero VAD 检测器
+    Silero VAD 检测器（使用 torchaudio 内置模型）
 
     使用方式：
         vad = SileroVAD()
@@ -64,8 +37,6 @@ class SileroVAD:
         # 检测单个音频片段
         is_speech = vad.detect(audio_chunk_16kHz_float32)
 
-        # 或者启动持续检测线程
-        vad.start(on_speech_end=lambda chunk: print(f"检测到语音: {len(chunk)} samples"))
     """
 
     _instance = None
@@ -83,35 +54,37 @@ class SileroVAD:
 
         try:
             import torch
-            import onnxruntime as ort
+            import torchaudio
         except ImportError as e:
-            logger.error("❌ 缺少依赖，请安装: pip install torch onnxruntime")
-            raise ImportError("需要安装 torch 和 onnxruntime") from e
+            logger.error("❌ 缺少依赖，请安装: pip install torch torchaudio")
+            raise ImportError("需要安装 torch 和 torchaudio") from e
 
-        # 下载/加载模型
-        model_path = _download_model()
-
-        # 创建 ONNX Runtime session
-        providers = ['CPUExecutionProvider']
-        self.session = ort.InferenceSession(model_path, providers=providers)
-
-        # 获取模型输入名称
-        self.input_names = [inp.name for inp in self.session.get_inputs()]
-        self.output_names = [out.name for out in self.session.get_outputs()]
+        # 加载 Silero VAD 模型（torchaudio 内置）
+        logger.info("📥 加载 Silero VAD 模型...")
+        try:
+            self.model, self.utils = torch.hub.load(
+                repo_or_dir='snakers4/silero-vad',
+                model='silero_vad',
+                trust_repo=True
+            )
+            self.get_speech_timestamps = self.utils[0]
+            logger.info("✅ Silero VAD 模型加载成功")
+        except Exception as e:
+            logger.error("❌ Silero VAD 模型加载失败: %s", e)
+            raise
 
         SileroVAD._model_loaded = True
-        logger.info("✅ Silero VAD 模型加载成功")
 
     def detect(self, audio: np.ndarray) -> float:
         """
-        检测音频片段是否为语音
+        检测音频片段是否为语音（内部自动分帧为 512 samples）
 
         Args:
             audio: numpy array, shape (n_samples,), dtype float32, 范围 [-1, 1]
                    必须是 16kHz 采样率
 
         Returns:
-            float: 语音概率 [0, 1]
+            float: 平均语音概率 [0, 1]
         """
         import torch
 
@@ -119,38 +92,50 @@ class SileroVAD:
         if audio.dtype != np.float32:
             audio = audio.astype(np.float32)
 
-        # 添加 batch 维度并转换为 tensor
-        audio_tensor = torch.from_numpy(audio).float()
+        # 分帧为 512 samples 块
+        CHUNK_SIZE = 512
+        probs = []
 
-        # 获取模型输出
-        with torch.no_grad():
-            # ONNX 模型输入： [1, n_samples]
-            input_data = audio_tensor.unsqueeze(0).numpy()
-            outputs = self.session.run(self.output_names, {self.input_names[0]: input_data})
-            speech_prob = outputs[0][0][0]
+        for i in range(0, len(audio), CHUNK_SIZE):
+            chunk = audio[i:i + CHUNK_SIZE]
+            if len(chunk) < CHUNK_SIZE:
+                chunk = np.pad(chunk, (0, CHUNK_SIZE - len(chunk)))
 
-        return float(speech_prob)
+            audio_tensor = torch.from_numpy(chunk).float().unsqueeze(0)
 
-    def detect_batch(self, audio: np.ndarray, chunk_size: int = 512) -> np.ndarray:
+            with torch.no_grad():
+                prob = self.model(audio_tensor, SAMPLE_RATE).item()
+                probs.append(prob)
+
+        return float(np.mean(probs)) if probs else 0.0
+
+    def get_speech_timestamps(self, audio: np.ndarray) -> list:
         """
-        批量检测音频片段
+        获取音频中的语音片段时间戳
 
         Args:
             audio: numpy array, shape (n_samples,), dtype float32
-            chunk_size: 每块采样数
 
         Returns:
-            numpy array: 每块的语音概率
+            list: 语音片段列表，每个元素包含 start 和 end（样本索引）
         """
         import torch
 
-        probs = []
-        for i in range(0, len(audio), chunk_size):
-            chunk = audio[i:i + chunk_size]
-            if len(chunk) < chunk_size:
-                chunk = np.pad(chunk, (0, chunk_size - len(chunk)))
-            probs.append(self.detect(chunk))
-        return np.array(probs)
+        if audio.dtype != np.float32:
+            audio = audio.astype(np.float32)
+
+        audio_tensor = torch.from_numpy(audio).float()
+
+        with torch.no_grad():
+            speech_timestamps = self.get_speech_timestamps(
+                audio_tensor,
+                sampling_rate=SAMPLE_RATE,
+                threshold=THRESHOLD,
+                min_speech_duration_ms=MIN_SPEECH_DURATION_MS,
+                min_silence_duration_ms=MIN_SILENCE_DURATION_MS
+            )
+
+        return speech_timestamps
 
 
 class VADTrigger:
@@ -196,10 +181,9 @@ class VADTrigger:
         self.on_speech_end = on_speech_end
         self.threshold = threshold
         self.min_speech_samples = int(sample_rate * min_speech_ms / 1000)
-        self.min_silence_samples = int(sample_rate * min_silence_ms / 1000)
         self.padding_samples = int(sample_rate * padding_ms / 1000)
-        self.padding_chunks = self.padding_samples // 512  # padding 等效多少个32ms chunk
-        self.min_silence_chunks = self.min_silence_samples // 512
+        self.padding_chunks = self.padding_samples // 512  # 512 samples @ 16kHz = 32ms
+        self.min_silence_chunks = int(min_silence_ms / CHUNK_DURATION_MS)
         self.sample_rate = sample_rate
 
         self.vad = SileroVAD()
@@ -208,7 +192,7 @@ class VADTrigger:
         self.buffer: list[np.ndarray] = []  # 当前积累的音频
         self.is_speaking = False
         self.silence_counter = 0
-        self.padding_counter = 0  # 用于padding阶段不计入silence
+        self.padding_counter = 0
 
         self._running = False
         self._thread: Optional[threading.Thread] = None
@@ -220,7 +204,7 @@ class VADTrigger:
 
         Args:
             audio_chunk: numpy array, shape (n,), dtype float32 或 int16
-            timeout: 队列满时等待秒数，超时则丢弃（避免录音线程阻塞）
+            timeout: 队列满时等待秒数，超时则丢弃
 
         Returns:
             bool: 是否入队成功
@@ -235,7 +219,7 @@ class VADTrigger:
             self._audio_queue.put(audio_chunk, timeout=timeout)
             return True
         except queue.Full:
-            logger.warning("⚠️ VAD 队列满，音频块被丢弃（录音速度 > VAD处理速度）")
+            logger.warning("⚠️ VAD 队列满，音频块被丢弃")
             return False
 
     def _process_loop(self):
@@ -244,10 +228,8 @@ class VADTrigger:
 
         while self._running:
             try:
-                # 获取音频数据（带超时）
                 chunk = self._audio_queue.get(timeout=0.1)
             except queue.Empty:
-                # 超时（100ms无数据），按静音处理
                 if self.is_speaking:
                     self.silence_counter += 1
                     if self.silence_counter >= self.min_silence_chunks:
@@ -259,7 +241,6 @@ class VADTrigger:
             is_speech = speech_prob > self.threshold
 
             if is_speech:
-                # 有语音
                 if not self.is_speaking:
                     self.is_speaking = True
                     logger.debug("🔊 语音开始 (prob=%.2f)", speech_prob)
@@ -269,7 +250,6 @@ class VADTrigger:
                 self.buffer.append(chunk)
 
             elif self.is_speaking:
-                # 语音中但当前块是静音
                 self.silence_counter += 1
 
                 # padding 期间继续缓冲，不判定结束
@@ -277,7 +257,6 @@ class VADTrigger:
                     self.padding_counter += 1
                     self.buffer.append(chunk)
                 elif self.silence_counter >= self.min_silence_chunks:
-                    # 连续静音超过阈值，判定说话结束
                     self._trigger_speech_end()
 
         logger.info("🎤 VAD 触发器已停止")
@@ -291,18 +270,15 @@ class VADTrigger:
         if not self.buffer:
             return
 
-        # 合并音频片段
         audio = np.concatenate(self.buffer)
         self.buffer = []
 
-        # 检查最小长度
         if len(audio) < self.min_speech_samples:
             logger.debug("🔇 语音太短，已丢弃 (%d samples)", len(audio))
             return
 
         logger.info("🎤 语音片段结束: %d samples (%.1f秒)", len(audio), len(audio) / self.sample_rate)
 
-        # 触发回调
         try:
             self.on_speech_end(audio)
         except Exception as e:
@@ -324,7 +300,6 @@ class VADTrigger:
             self._thread.join(timeout=2)
             self._thread = None
 
-        # 清空队列
         while not self._audio_queue.empty():
             try:
                 self._audio_queue.get_nowait()
@@ -370,7 +345,6 @@ def convert_audio_format(
             new_length = int(len(audio) * ratio)
             audio = signal.resample(audio, new_length)
         except ImportError:
-            # 没有 scipy，简单抽采样
             step = from_rate // to_rate
             audio = audio[::step]
 
@@ -389,15 +363,7 @@ _vad_trigger_instance: Optional[VADTrigger] = None
 
 
 def start_vad(on_speech_end: Callable[[np.ndarray], None]) -> VADTrigger:
-    """
-    启动全局 VAD 触发器（简易接口）
-
-    Args:
-        on_speech_end: 语音片段结束回调，参数为 16kHz float32 音频
-
-    Returns:
-        VADTrigger 实例
-    """
+    """启动全局 VAD 触发器（简易接口）"""
     global _vad_trigger_instance
 
     if _vad_trigger_instance is not None:
@@ -409,12 +375,7 @@ def start_vad(on_speech_end: Callable[[np.ndarray], None]) -> VADTrigger:
 
 
 def feed_audio(audio: np.ndarray):
-    """
-    向全局 VAD 触发器输入音频数据
-
-    Args:
-        audio: numpy array, 任意格式（会被自动转换）
-    """
+    """向全局 VAD 触发器输入音频数据"""
     if _vad_trigger_instance is not None:
         _vad_trigger_instance.feed(audio)
 
@@ -428,7 +389,6 @@ def stop_vad():
 
 
 if __name__ == "__main__":
-    # 简单测试
     logging.basicConfig(level=logging.INFO)
 
     print("🧪 Silero VAD 测试")
@@ -438,11 +398,10 @@ if __name__ == "__main__":
     vad = SileroVAD()
     print("✅ VAD 初始化完成")
 
-    # 生成测试音频（模拟 1 秒语音）
+    # 测试音频
     test_audio = np.random.randn(16000).astype(np.float32) * 0.1
     print(f"📊 测试音频形状: {test_audio.shape}")
 
-    # 检测
     prob = vad.detect(test_audio)
     print(f"📊 随机噪声语音概率: {prob:.4f}")
 
