@@ -198,6 +198,8 @@ class VADTrigger:
         self.min_speech_samples = int(sample_rate * min_speech_ms / 1000)
         self.min_silence_samples = int(sample_rate * min_silence_ms / 1000)
         self.padding_samples = int(sample_rate * padding_ms / 1000)
+        self.padding_chunks = self.padding_samples // 512  # padding 等效多少个32ms chunk
+        self.min_silence_chunks = self.min_silence_samples // 512
         self.sample_rate = sample_rate
 
         self.vad = SileroVAD()
@@ -212,18 +214,29 @@ class VADTrigger:
         self._thread: Optional[threading.Thread] = None
         self._audio_queue: queue.Queue = queue.Queue(maxsize=1000)
 
-    def feed(self, audio_chunk: np.ndarray):
+    def feed(self, audio_chunk: np.ndarray, timeout: float = 1.0):
         """
         输入音频数据（通常是 32ms 的块，512 samples @ 16kHz）
 
         Args:
             audio_chunk: numpy array, shape (n,), dtype float32 或 int16
+            timeout: 队列满时等待秒数，超时则丢弃（避免录音线程阻塞）
+
+        Returns:
+            bool: 是否入队成功
         """
-        # 转换格式
+        # 转换格式（复制一份，避免引用原数组）
         if audio_chunk.dtype == np.int16:
             audio_chunk = audio_chunk.astype(np.float32) / 32768.0
+        else:
+            audio_chunk = audio_chunk.astype(np.float32).copy()
 
-        self._audio_queue.put(audio_chunk)
+        try:
+            self._audio_queue.put(audio_chunk, timeout=timeout)
+            return True
+        except queue.Full:
+            logger.warning("⚠️ VAD 队列满，音频块被丢弃（录音速度 > VAD处理速度）")
+            return False
 
     def _process_loop(self):
         """处理循环"""
@@ -234,10 +247,10 @@ class VADTrigger:
                 # 获取音频数据（带超时）
                 chunk = self._audio_queue.get(timeout=0.1)
             except queue.Empty:
-                # 超时，检查是否在静音
+                # 超时（100ms无数据），按静音处理
                 if self.is_speaking:
                     self.silence_counter += 1
-                    if self.silence_counter * CHUNK_DURATION_MS >= self.min_silence_ms:
+                    if self.silence_counter >= self.min_silence_chunks:
                         self._trigger_speech_end()
                 continue
 
@@ -248,29 +261,24 @@ class VADTrigger:
             if is_speech:
                 # 有语音
                 if not self.is_speaking:
-                    # 开始说话
                     self.is_speaking = True
                     logger.debug("🔊 语音开始 (prob=%.2f)", speech_prob)
 
-                # 重置静音计数
                 self.silence_counter = 0
                 self.padding_counter = 0
-
-                # 积累音频
                 self.buffer.append(chunk)
 
             elif self.is_speaking:
                 # 语音中但当前块是静音
                 self.silence_counter += 1
 
-                # padding 期间不触发结束
-                if self.padding_counter < self.padding_samples // CHUNK_SIZE:
+                # padding 期间继续缓冲，不判定结束
+                if self.padding_counter < self.padding_chunks:
                     self.padding_counter += 1
                     self.buffer.append(chunk)
-                else:
-                    # 检查是否该结束
-                    if self.silence_counter * CHUNK_DURATION_MS >= self.min_silence_ms:
-                        self._trigger_speech_end()
+                elif self.silence_counter >= self.min_silence_chunks:
+                    # 连续静音超过阈值，判定说话结束
+                    self._trigger_speech_end()
 
         logger.info("🎤 VAD 触发器已停止")
 
