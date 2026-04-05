@@ -1,3 +1,4 @@
+#!/opt/homebrew/bin/python3
 """
 main.py — 全链路多线程守护核心 v3.0.0
 """
