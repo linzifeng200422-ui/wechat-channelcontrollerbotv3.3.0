@@ -101,7 +101,8 @@ class DeviceController:
             logger.debug("iOS 依赖缺失: %s (pip install wda pyaudio)", e)
             return None
         except Exception as e:
-            logger.debug("iOS 初始化失败: %s", e)
+            import traceback
+            logger.error("❌ iOS 初始化失败: %s\n%s", e, traceback.format_exc())
             return None
 
     def _try_android(self):
