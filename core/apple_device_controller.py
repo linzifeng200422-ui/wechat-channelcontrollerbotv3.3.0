@@ -212,7 +212,12 @@ class AppleDeviceController:
         try:
             self._client = wda.Client(url)
             status = self._client.status()
-            battery = status.get("ios", {}).get("battery", {}).get("level", 0)
+            # wda.status() 返回的是通用对象，转 dict 处理
+            if hasattr(status, '__dict__'):
+                status = dict(status)
+            battery = status.get("battery", {}) if isinstance(status, dict) else getattr(status, 'battery', 0)
+            if isinstance(battery, dict):
+                battery = battery.get("level", 0)
             logger.info("✅ iOS WDA 连接成功: %s (电量: %d%%)", url, int(battery * 100))
         except Exception as e:
             logger.error("❌ WDA 连接失败: %s", e)
