@@ -211,10 +211,9 @@ class AppleDeviceController:
         url = f"http://{wifi_ip}:{self.wda_port}"
         try:
             self._client = wda.Client(url)
-            # 获取电量
-            battery_info = self._client.battery_info()
-            battery = battery_info.get("level", 0) * 100
-            logger.info("✅ iOS WDA 连接成功: %s (电量: %d%%)", url, int(battery))
+            # 验证连接
+            self._client.status()
+            logger.info("✅ iOS WDA 连接成功: %s", url)
         except Exception as e:
             logger.error("❌ WDA 连接失败: %s", e)
             raise
