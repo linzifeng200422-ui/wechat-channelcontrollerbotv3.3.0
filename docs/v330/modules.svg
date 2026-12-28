@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="1100" viewBox="0 0 1040 1100" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" text-anchor="middle"><title>视频号场控机器人模块架构</title>
+<rect x="0" y="0" width="1040" height="1100" rx="22" fill="#edf4f1"/>
+<text x="201" y="52" font-size="32" font-weight="700" fill="#103d38">模块架构  /  V3.3.0</text>
+<text x="788" y="50" font-size="23" font-weight="400" fill="#365651">本机运行  ·  macOS  /  Python</text>
+<rect x="30" y="82" width="480" height="246" rx="16" fill="#fff"/>
+<rect x="30" y="82" width="480" height="85" rx="16" fill="#087360"/>
+<text x="270" y="117" font-size="26" font-weight="700" fill="#fff">网页入口</text>
+<text x="270" y="149" font-size="21" font-weight="400" fill="#fff">main_gui.py  →  web/app.py</text>
+<text x="270" y="207" font-size="22" font-weight="700" fill="#087360">AudioListener 或 iOS 音频监视器</text>
+<text x="270" y="250" font-size="22" font-weight="400" fill="#103d38">语音转写 → handle_audio 回调</text>
+<text x="270" y="292" font-size="21" font-weight="400" fill="#365651">网页不监听观众弹幕</text>
+<path d="M270 328v52m-8 -8l8 8 8 -8" stroke="#087360" stroke-width="3" fill="none"/>
+<text x="373" y="362" font-size="20" font-weight="400" fill="#087360">转写 / 阶段快照</text>
+<rect x="530" y="82" width="480" height="246" rx="16" fill="#fff"/>
+<rect x="530" y="82" width="480" height="85" rx="16" fill="#205690"/>
+<text x="770" y="117" font-size="26" font-weight="700" fill="#fff">命令行入口</text>
+<text x="770" y="149" font-size="21" font-weight="400" fill="#fff">main.py  ·  工作线程</text>
+<text x="770" y="207" font-size="22" font-weight="700" fill="#205690">AudioListener → 转写队列</text>
+<text x="770" y="250" font-size="22" font-weight="400" fill="#103d38">DanmuListener → 截图识字、去重</text>
+<text x="770" y="292" font-size="21" font-weight="400" fill="#365651">观众消息 → 弹幕队列</text>
+<path d="M770 328v52m-8 -8l8 8 8 -8" stroke="#205690" stroke-width="3" fill="none"/>
+<text x="873" y="362" font-size="20" font-weight="400" fill="#205690">转写 / 弹幕</text>
+<rect x="30" y="383" width="980" height="278" rx="16" fill="#fff"/>
+<text x="520" y="424" font-size="24" font-weight="700" fill="#103d38">共用业务模块  ·  每次运行独立维护状态</text>
+<rect x="54" y="448" width="394" height="140" rx="16" fill="#ddf5e9"/>
+<rect x="592" y="448" width="394" height="140" rx="16" fill="#e4effe"/>
+<text x="251" y="486" font-size="26" font-weight="700" fill="#087360">SalesStrategy</text>
+<text x="251" y="527" font-size="23" font-weight="400" fill="#103d38">主播转写 → 销售阶段</text>
+<text x="251" y="564" font-size="21" font-weight="400" fill="#365651">模型判断 / 正则回退</text>
+<text x="789" y="486" font-size="23" font-weight="700" fill="#205690">Responder.generate_reply</text>
+<text x="789" y="527" font-size="22" font-weight="400" fill="#103d38">主播原话或观众弹幕 → 回复</text>
+<text x="789" y="564" font-size="21" font-weight="400" fill="#365651">模型生成 / 规则回退 / 跳过</text>
+<path d="M457 528H582l-10 -9m10 9-10 9" fill="none" stroke="#087360" stroke-width="3"/>
+<text x="520" y="511" font-size="20" font-weight="700" fill="#087360">阶段值</text>
+<text x="520" y="635" font-size="22" font-weight="400" fill="#103d38">模型返回 SKIP 时结束本轮，只有非空回复才进入发送模块</text>
+<path d="M270 661v58m-8 -8l8 8 8 -8" stroke="#087360" stroke-width="3" fill="none"/>
+<path d="M770 661v58m-8 -8l8 8 8 -8" stroke="#205690" stroke-width="3" fill="none"/>
+<text x="390" y="700" font-size="21" font-weight="700" fill="#087360">网页直接调用</text>
+<text x="650" y="700" font-size="21" font-weight="700" fill="#205690">命令行回复队列</text>
+<rect x="30" y="722" width="980" height="107" rx="16" fill="#103d38"/>
+<text x="520" y="764" font-size="26" font-weight="700" fill="#fff">Responder.send_reply   →   DeviceController</text>
+<text x="520" y="805" font-size="22" font-weight="400" fill="#caf3de">相似度检查、冷却与发送锁   /   选择设备驱动并操作界面</text>
+<path d="M270 829v35m-8 -8l8 8 8 -8" stroke="#087360" stroke-width="3" fill="none"/>
+<path d="M770 829v35m-8 -8l8 8 8 -8" stroke="#087360" stroke-width="3" fill="none"/>
+<rect x="30" y="867" width="480" height="79" rx="16" fill="#fff"/>
+<rect x="530" y="867" width="480" height="79" rx="16" fill="#fff"/>
+<text x="270" y="899" font-size="22" font-weight="700" fill="#103d38">ADBController  ·  ADB</text>
+<text x="270" y="931" font-size="21" font-weight="400" fill="#103d38">Android 真机 / MuMu 模拟器</text>
+<text x="770" y="899" font-size="22" font-weight="700" fill="#103d38">AppleDeviceController  ·  WDA</text>
+<text x="770" y="931" font-size="21" font-weight="400" fill="#103d38">iPhone 真机</text>
+<rect x="30" y="970" width="980" height="105" rx="16" fill="#dceae5"/>
+<text x="190" y="1011" font-size="22" font-weight="700" fill="#087360">本机配置</text>
+<text x="190" y="1050" font-size="21" font-weight="400" fill="#103d38">.env → AppConfig</text>
+<text x="505" y="1011" font-size="22" font-weight="700" fill="#087360">日志 · setup_logger</text>
+<text x="505" y="1050" font-size="21" font-weight="400" fill="#103d38">控制台 / Socket.IO</text>
+<text x="841" y="1011" font-size="22" font-weight="700" fill="#087360">外部服务</text>
+<text x="841" y="1050" font-size="21" font-weight="400" fill="#103d38">云端转写 / 模型 API</text>
+</svg>

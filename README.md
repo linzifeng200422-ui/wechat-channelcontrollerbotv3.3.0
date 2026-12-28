@@ -14,16 +14,51 @@
 
 上面是流程示例。实际内容取决于识别结果、模型和配置。
 
-## 两种运行方式
+## 业务流程 · 一条弹幕如何产生
 
-![架构图。网页版由主播语音触发，命令行版由观众弹幕触发，两者共用销售阶段判断、回复生成和设备发送模块。](docs/v330/architecture.svg)
+![业务流程图。网页版由主播语音触发，命令行版由观众弹幕触发，两者共用销售阶段判断、回复生成和设备发送模块。](docs/v330/architecture.svg)
 
 | 想做什么 | 从哪里启动 | 用什么生成回复 |
 | --- | --- | --- |
 | 跟随主播讲解，在浏览器看转写、阶段和发送记录 | [网页版](main_gui.py) | 最新一段主播语音转写和当前阶段 |
 | 根据观众弹幕互动，同时参考主播讲到哪一步 | [命令行版](main.py) | 截图识别出的观众弹幕、当前阶段和配置的商品信息 |
 
-网页版在处理一段新语音时先读取当前阶段，再更新阶段，因此本轮可能沿用上一阶段。命令行版将收音、阶段判断、弹幕识别、生成回复、设备发送分成五个线程，用三个队列传递数据。
+## 模块架构 · 两个入口如何共用核心代码
+
+从图顶端选一列往下看。**网页端用主播原话生成回复，命令行端用观众弹幕生成回复。** 两边都用语音更新销售阶段。图中箭头表示主要数据流，底栏列出配置、日志和外部依赖。
+
+[![模块架构图。网页端通过语音回调传入主播原话，命令行端分别排队处理语音和截图弹幕。SalesStrategy 提供阶段，Responder 生成和过滤回复，DeviceController 通过 ADB 或 WDA 发送。](docs/v330/modules.svg)](docs/v330/modules.svg)
+
+### 两个入口分别传什么数据？
+
+- **网页端** · [main_gui.py](main_gui.py) 启动 [Flask 与 Socket.IO](web/app.py)。`handle_audio` 先取阶段快照，再用新转写更新阶段。因此触发阶段变化的那句话，仍可能按上一阶段生成回复。`try_send_reply` 在后台线程中直接调用发送方法。定时互动是另一条触发路径，图中省略。
+- **命令行端** · [main.py](main.py) 启动五个工作线程。语音线程只负责提交转写，策略线程更新阶段。生成线程取出观众消息时才读取阶段，并加入 `PRODUCT_INFO`。发送线程消费生成结果。
+
+<details>
+<summary>查看三个命令行队列及其数据格式</summary>
+
+| 队列 | 生产者 → 消费者 | 每项内容 | 容量 |
+| --- | --- | --- | ---: |
+| `asr_text_queue` | AudioListener → run_strategy_mock | 主播转写文本 | 100 |
+| `danmu_queue` | DanmuListener → generate_reply_thread | 用户名、弹幕正文 | 1000 |
+| `reply_task_queue` | generate_reply_thread → adb_sender_thread | 回复文本、生成时的阶段 | 100 |
+
+`run_strategy_mock` 在这里实际调用 `SalesStrategy.update_from_asr`。尽管发送线程名称含有 adb，它通过 `Responder` 支持两类设备。
+
+</details>
+
+<details>
+<summary>查看识别引擎、外部服务与本机依赖</summary>
+
+| 模块 | 运行位置与职责 |
+| --- | --- |
+| [AudioListener](core/audio_listener.py) | 本机 FunASR 或云端 MiMo。网页端 iPhone 另走 [音频分片监视器](web/app.py)，通过 DashScope 转写。 |
+| [DanmuListener](core/listener.py) | 命令行端在本机解析设备截图，过滤重复文本。iOS 优先使用 Vision，安卓及回退路径使用 [EasyOCR](core/ocr_service.py)。网页端的界面识字不触发观众弹幕回复。 |
+| [SalesStrategy](core/sales_strategy.py) 与 [Responder](core/responder.py) | 通过配置的 OpenAI 兼容接口分别判断阶段、生成回复。前者可回退到正则匹配，后者可回退到规则话术。 |
+| [DeviceController](core/device_factory.py) | 在本机选择 [Android 驱动](core/adb_controller.py) 或 [iOS 驱动](core/apple_device_controller.py)，操作运行微信的设备。 |
+| [AppConfig](config/settings.py) 与 [setup_logger](utils/logger.py) | 从本机环境读取配置，日志输出到控制台。网页端另用 Socket.IO 推送日志和状态。 |
+
+</details>
 
 ## 为什么要判断销售阶段？
 
